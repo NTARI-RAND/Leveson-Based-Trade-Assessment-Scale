@@ -16,7 +16,6 @@ the Free Software Foundation, either version 3 of the License, or
 """
 
 import json
-import os
 import sys
 import argparse
 from typing import Dict, List, Optional
@@ -85,16 +84,24 @@ class LevesonRatingSystem:
             lines.append(f"{indent}{sign} {label:<24}: {dist[str(level)]}")
         return "\n".join(lines)
 
-    def __init__(self, storage_file: Optional[str] = None, categories: Optional[List[str]] = None):
+    def __init__(
+        self,
+        storage_file: Optional[str] = None,
+        categories: Optional[List[str]] = None,
+        *,
+        strict_load: bool = False,
+    ) -> None:
         """
         Initialize the LBTAS rating system.
         
         Args:
             storage_file: Optional path to JSON file for persistent storage
             categories: Custom rating categories (defaults to reliability, usability, performance, support)
+            strict_load: Raise if existing storage cannot be read or loaded.
         """
         self.categories = categories or self.DEFAULT_CATEGORIES.copy()
         self.storage_file = storage_file
+        self._strict_load = strict_load
         self.exchanges = {}
         
         if self.storage_file:
@@ -275,7 +282,7 @@ class LevesonRatingSystem:
     
     def load_from_file(self) -> None:
         """Load exchanges from JSON file."""
-        if not self.storage_file or not os.path.exists(self.storage_file):
+        if not self.storage_file:
             return
         
         try:
@@ -297,7 +304,14 @@ class LevesonRatingSystem:
                         }
                 
                 self.exchanges = data
+        except FileNotFoundError:
+            return
         except Exception as e:
+            if self._strict_load:
+                raise RuntimeError(
+                    f"Could not load ratings from {self.storage_file}: {e}. "
+                    "Check that the file is readable and contains valid JSON before retrying."
+                ) from e
             print(f"Warning: Could not load from {self.storage_file}: {e}")
     
     def export_to_csv(self, filename: str) -> None:
@@ -455,10 +469,11 @@ Examples:
         print("\nRatings are never averaged. A rating of -1 records harm.")
         return
     
-    # Initialize rating system
-    rating_system = LevesonRatingSystem(storage_file=args.storage)
-    
     try:
+        rating_system = LevesonRatingSystem(
+            storage_file=args.storage,
+            strict_load=args.command in ('add', 'rate'),
+        )
         if args.command == 'rate':
             if args.exchange not in rating_system.get_all_exchanges():
                 rating_system.add_exchange(args.exchange)
