@@ -341,20 +341,24 @@ def _print_view(rating_system, exchange):
         print(LevesonRatingSystem._format_distribution(block['distribution']))
 
 
-def _print_list(rating_system):
-    exchanges = rating_system.get_all_exchanges()
-    if exchanges:
-        print("Registered exchanges:")
-        for exchange in exchanges:
-            ratings = rating_system.view_ratings(exchange)
-            total = sum(block['total'] for block in ratings.values())
-            harm = sum(block['distribution']['-1'] for block in ratings.values())
-            line = f"  {exchange} ({total} ratings)"
-            if harm > 0:
-                line += f", {harm}x -1 No Trust"
-            print(line)
-    else:
-        print("No exchanges registered.")
+def _print_list(rating_system: LevesonRatingSystem, *, harm_only: bool = False) -> None:
+    """Print exchange totals and harm counts, optionally excluding clean exchanges."""
+    printed = False
+    for exchange in rating_system.get_all_exchanges():
+        ratings = rating_system.view_ratings(exchange)
+        harm = sum(block['distribution']['-1'] for block in ratings.values())
+        if harm_only and harm == 0:
+            continue
+        if not printed:
+            print("Harm-flagged exchanges:" if harm_only else "Registered exchanges:")
+            printed = True
+        total = sum(block['total'] for block in ratings.values())
+        line = f"  {exchange} ({total} ratings)"
+        if harm > 0:
+            line += f", {harm}x -1 No Trust"
+        print(line)
+    if not printed:
+        print("No harm-flagged exchanges." if harm_only else "No exchanges registered.")
 
 
 def _print_report(rating_system):
@@ -432,7 +436,10 @@ Examples:
     view_parser.add_argument('--exchange', required=True, help='Exchange name to view')
     
     # List command
-    subparsers.add_parser('list', help='List all exchanges')
+    list_parser = subparsers.add_parser('list', help='List exchanges')
+    list_parser.add_argument(
+        '--harm-only', action='store_true', help='Show only exchanges with a -1 rating'
+    )
     
     # Report command
     subparsers.add_parser('report', help='Generate system report')
@@ -474,7 +481,7 @@ Examples:
             _print_view(rating_system, args.exchange)
 
         elif args.command == 'list':
-            _print_list(rating_system)
+            _print_list(rating_system, harm_only=args.harm_only)
 
         elif args.command == 'report':
             _print_report(rating_system)
