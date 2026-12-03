@@ -300,8 +300,10 @@ class LevesonRatingSystem:
         except Exception as e:
             print(f"Warning: Could not load from {self.storage_file}: {e}")
     
-    def export_to_csv(self, filename: str) -> None:
+    def export_to_csv(self, filename: str, *, exchange: Optional[str] = None) -> None:
         """Export ratings to CSV (columns: exchange, category, rating, index).
+
+        If an exchange is specified, export only that exchange.
 
         No timestamp column: the CLI store does not record per-rating times, so
         writing ``datetime.now()`` on every row would falsely imply each rating
@@ -311,12 +313,18 @@ class LevesonRatingSystem:
         """
         import csv
 
+        exchanges = self.exchanges
+        if exchange is not None:
+            if exchange not in exchanges:
+                raise ValueError(f"Exchange '{exchange}' does not exist.")
+            exchanges = {exchange: exchanges[exchange]}
+
         with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
             fieldnames = ['exchange', 'category', 'rating', 'index']
             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
 
             writer.writeheader()
-            for exchange_name, exchange_data in self.exchanges.items():
+            for exchange_name, exchange_data in exchanges.items():
                 for category in self.categories:
                     for index, rating in enumerate(exchange_data[category], start=1):
                         writer.writerow({
@@ -385,12 +393,15 @@ def _print_report(rating_system):
             print(f"  {exchange_name}: {count}x -1")
 
 
-def _export(rating_system, args):
+def _export(rating_system: LevesonRatingSystem, args: argparse.Namespace) -> None:
+    """Export ratings using the requested format and exchange selection."""
     if args.format == 'json':
+        if args.exchange is not None:
+            raise ValueError("--exchange requires --format csv")
         with open(args.output, 'w') as f:
             json.dump(rating_system.exchanges, f, indent=2)
     elif args.format == 'csv':
-        rating_system.export_to_csv(args.output)
+        rating_system.export_to_csv(args.output, exchange=args.exchange)
     print(f"Exported to {args.output}")
 
 
@@ -441,6 +452,7 @@ Examples:
     export_parser = subparsers.add_parser('export', help='Export ratings')
     export_parser.add_argument('--format', choices=['json', 'csv'], default='json', help='Export format')
     export_parser.add_argument('--output', required=True, help='Output filename')
+    export_parser.add_argument('--exchange', help='Export one exchange (CSV only)')
     
     args = parser.parse_args()
     
