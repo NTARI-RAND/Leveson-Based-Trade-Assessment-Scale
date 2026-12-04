@@ -104,7 +104,13 @@ class LevesonRatingSystem:
         """Add a new exchange to the system."""
         if name in self.exchanges:
             raise ValueError(f"Exchange '{name}' already exists.")
-        
+
+        self._create_exchange(name)
+        if self.storage_file:
+            self.save_to_file()
+
+    def _create_exchange(self, name: str) -> None:
+        """Initialize an exchange in memory."""
         self.exchanges[name] = {
             category: [] for category in self.categories
         }
@@ -112,10 +118,7 @@ class LevesonRatingSystem:
             'created': datetime.now().isoformat(),
             'total_ratings': 0
         }
-        
-        if self.storage_file:
-            self.save_to_file()
-    
+
     def add_rating(self, exchange_name: str, criterion: str, rating: int) -> None:
         """
         Add a rating programmatically (non-interactive).
@@ -127,13 +130,18 @@ class LevesonRatingSystem:
         """
         if exchange_name not in self.exchanges:
             raise ValueError(f"Exchange '{exchange_name}' does not exist.")
-        
+        self._record_rating(exchange_name, criterion, rating)
+
+    def _record_rating(self, exchange_name: str, criterion: str, rating: int) -> None:
+        """Validate a rating, then save it with its exchange."""
         if criterion not in self.categories:
             raise ValueError(f"Criterion '{criterion}' not in valid categories: {self.categories}")
         
         if not isinstance(rating, int) or rating < -1 or rating > 4:
             raise ValueError(f"Rating must be integer between -1 and 4, got {rating}")
-        
+
+        if exchange_name not in self.exchanges:
+            self._create_exchange(exchange_name)
         self.exchanges[exchange_name][criterion].append(rating)
         self.exchanges[exchange_name]['_metadata']['total_ratings'] += 1
         
@@ -465,9 +473,7 @@ Examples:
             rating_system.rate_exchange(args.exchange)
             
         elif args.command == 'add':
-            if args.exchange not in rating_system.get_all_exchanges():
-                rating_system.add_exchange(args.exchange)
-            rating_system.add_rating(args.exchange, args.criterion, args.rating)
+            rating_system._record_rating(args.exchange, args.criterion, args.rating)
             print(f"Added rating {args.rating} for {args.criterion} to {args.exchange}")
             
         elif args.command == 'view':
