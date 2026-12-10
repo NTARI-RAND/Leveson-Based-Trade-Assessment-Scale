@@ -106,7 +106,7 @@ class InitializationTests(unittest.TestCase):
             event_store.get_connection(path).close()
 
             def write(index):
-                conn = event_store.get_connection(path)
+                conn = event_store.get_connection(path, initialize=False)
                 try:
                     event_store.get_events_for_party_role(conn, 'bob', 'seller')
                     event_store.insert_event(conn, f'e-{index}', 'alice', 'bob', 'seller', None, 2, None, '2026-01-01')
@@ -123,6 +123,22 @@ class InitializationTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_file_store_allows_writes_during_a_history_snapshot(self):
+        """The initialized file store lets a writer commit while a reader holds a snapshot."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'concurrent-history.sqlite')
+            event_store.initialize_database(path)
+            with closing(event_store.get_connection(path, initialize=False)) as reader, \
+                 closing(event_store.get_connection(path, initialize=False)) as writer:
+                writer.execute('PRAGMA busy_timeout=100')
+                reader.execute('BEGIN')
+                self.assertEqual(event_store.get_events_for_party_role(reader, 'bob', 'seller'), [])
+                event_store.insert_event(writer, 'while-reading', 'alice', 'bob', 'seller',
+                                         None, 2, None, '2026-01-01')
+                self.assertEqual(event_store.get_events_for_party_role(reader, 'bob', 'seller'), [])
+                reader.rollback()
+                self.assertEqual(len(event_store.get_events_for_party_role(reader, 'bob', 'seller')), 1)
+
 
 class RatingWindowTests(unittest.IsolatedAsyncioTestCase):
     async def register(self, exchange_id, **window):
@@ -130,6 +146,23 @@ class RatingWindowTests(unittest.IsolatedAsyncioTestCase):
             'exchange_id': exchange_id, 'party_a': 'alice', 'role_a': 'buyer',
             'party_b': 'bob', 'role_b': 'seller', **window,
         })
+
+
+    async def test_rating_window_rejects_coerced_values(self):
+        """Only a JSON integer can set a custom rating window."""
+        async with main.app.router.lifespan_context(main.app):
+            for index, seconds in enumerate((True, "60", 60.0)):
+                with self.subTest(seconds=seconds, type=type(seconds)):
+                    status, _ = await self.register(f'coerced-window-{index}',
+                                                    rating_window_seconds=seconds)
+                    self.assertEqual(status, 422)
+            status, data = await self.register('strict-integer-window', rating_window_seconds=60)
+            self.assertEqual(status, 201)
+            self.assertEqual(data['rating_window_seconds'], 60)
+            with closing(event_store.get_connection(initialize=False)) as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT count(*) FROM exchanges WHERE exchange_id LIKE 'coerced-window-%'"
+                ).fetchone()[0], 0)
 
     async def test_unrepresentable_deadlines_are_rejected_before_registration(self):
         cases = (
@@ -179,6 +212,47 @@ class RatingWindowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(completed_at.tzinfo, timezone.utc)
             self.assertLessEqual(before, completed_at)
             self.assertLessEqual(completed_at, after)
+
+
+class RatingSubmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def submit(self, exchange_id, rated_party, value, comment=None):
+        return await request('POST', '/ratings', {
+            'exchange_id': exchange_id, 'rater': 'alice', 'rated_party': rated_party,
+            'role': 'seller', 'value': value, 'comment': comment,
+        })
+
+    async def test_non_integer_json_values_are_rejected_without_persistence(self):
+        async with main.app.router.lifespan_context(main.app):
+            for index, value in enumerate((True, False, '2', 2.0, 2.5)):
+                with self.subTest(value=value):
+                    status, _ = await self.submit(f'invalid-{index}', 'invalid-rating-seller', value)
+                    self.assertEqual(status, 422)
+
+            status, _ = await request('GET', '/ratings/invalid-rating-seller/seller')
+            self.assertEqual(status, 404)
+
+    async def test_all_six_integer_ratings_are_accepted_and_stored(self):
+        async with main.app.router.lifespan_context(main.app):
+            for value in (-1, 0, 1, 2, 3, 4):
+                with self.subTest(value=value):
+                    comment = ' '.join(['word'] * 500) if value == -1 else None
+                    status, data = await self.submit(f'valid-{value}', 'valid-rating-seller', value, comment)
+                    self.assertEqual(status, 201)
+                    self.assertEqual(data['submission']['value'], value)
+
+            status, data = await request('GET', '/ratings/valid-rating-seller/seller')
+            self.assertEqual(status, 200)
+            self.assertEqual(data['distribution'], {'-1': 1, '0': 1, '1': 1, '2': 1, '3': 1, '4': 1})
+
+    async def test_harm_ratings_still_require_a_bounded_comment(self):
+        async with main.app.router.lifespan_context(main.app):
+            for index, comment in enumerate((None, '  ', ' '.join(['word'] * 501), 'a' * 10_001)):
+                with self.subTest(case=index):
+                    status, _ = await self.submit(f'harm-{index}', 'harm-rating-seller', -1, comment)
+                    self.assertEqual(status, 400)
+
+            status, _ = await request('GET', '/ratings/harm-rating-seller/seller')
+            self.assertEqual(status, 404)
 
 
 if __name__ == '__main__':

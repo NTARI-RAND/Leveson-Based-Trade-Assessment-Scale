@@ -69,7 +69,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from . import event_store, history
 from .rating_validation import RatingValidationError, validate_rating_submission
@@ -119,7 +119,7 @@ class RatingSubmission(BaseModel):
         description="Capacity the rated party acted in, e.g. 'market_seller', 'market_buyer' (SPEC.md §3); open vocabulary, not validated here",
     )
     category: Optional[str] = None
-    value: int = Field(..., description="Rating value, -1 to +4")
+    value: StrictInt = Field(..., description="Rating value, -1 to +4")
     comment: Optional[str] = Field(
         None, description="Justifying comment; mandatory and <=500 words when value is -1"
     )
@@ -149,7 +149,7 @@ class ExchangeRegistration(BaseModel):
     completed_at: Optional[str] = Field(
         None, description="ISO-8601 completion time; defaults to now if omitted"
     )
-    rating_window_seconds: Optional[int] = Field(
+    rating_window_seconds: Optional[StrictInt] = Field(
         None,
         gt=0,
         description=f"Rating window before a timeout default applies; defaults to {DEFAULT_RATING_WINDOW_SECONDS}s (7 days). Must be positive.",
@@ -300,7 +300,8 @@ def register_exchange(exchange: ExchangeRegistration) -> dict:
     window (SPEC.md §7). Ungated, same posture as POST /ratings.
 
     Validate timezone awareness and deadline arithmetic before storing the
-    completion time and rating window.
+    completion time and rating window. An invalid deadline would otherwise
+    make later timeout checks fail while reading the stored exchange.
     """
     if exchange.completed_at is not None:
         try:

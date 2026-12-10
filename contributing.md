@@ -74,12 +74,18 @@ npm install --no-package-lock
 python3 tests/test_scale_cli.py -v
 ```
 
-The suite checks exact guide text, help output, and behavior with missing,
-corrupt, and valid rating stores. Python 3 runs the suite. To exercise all four
-CLIs, also install Go, Cargo with Rust, and Node.js with npm. The npm step
+The suite checks exact guide text, help output, strict storage reads, and CSV
+replacement across implementations. Run it with Python 3.8 or newer. To exercise
+all four CLIs, also install Go, Cargo with Rust, and Node.js with npm. The npm step
 installs the local TypeScript compiler and types. Cargo may need network access
 to fetch Rust dependencies on the first build. The builds use temporary
-directories, including any Cargo lockfile generated for the test.
+directories, including any Cargo lockfile generated for the test. Each compiler
+has a ten-minute build timeout.
+
+Hosted regression checks run `go test ./...`, the cross-language CLI suite,
+and the Python API suites on pull requests and pushes to `main`. Install the
+test dependencies from `api/requirements.txt` and use the commands documented
+there to rerun the API suites locally.
 
 Missing tools or a missing TypeScript install skip only their language. A build
 error with the required tools installed fails that language. Review the output

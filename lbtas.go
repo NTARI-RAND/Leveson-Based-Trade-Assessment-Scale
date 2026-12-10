@@ -17,12 +17,15 @@ import (
 	"bufio"
 	"encoding/csv"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -135,6 +138,11 @@ type LevesonRatingSystem struct {
 }
 
 func NewLevesonRatingSystem(storagePath string, categories []string) *LevesonRatingSystem {
+	system, _ := openLevesonRatingSystem(storagePath, categories)
+	return system
+}
+
+func openLevesonRatingSystem(storagePath string, categories []string) (*LevesonRatingSystem, error) {
 	if len(categories) == 0 {
 		categories = make([]string, len(defaultCategories))
 		copy(categories, defaultCategories)
@@ -146,11 +154,10 @@ func NewLevesonRatingSystem(storagePath string, categories []string) *LevesonRat
 		exchanges:   make(StorageData),
 	}
 
-	if storagePath != "" {
-		lrs.loadFromFile()
+	if storagePath == "" {
+		return lrs, nil
 	}
-
-	return lrs
+	return lrs, lrs.loadFromFile()
 }
 
 func (lrs *LevesonRatingSystem) loadFromFile() error {
@@ -162,7 +169,49 @@ func (lrs *LevesonRatingSystem) loadFromFile() error {
 		return err
 	}
 
-	return json.Unmarshal(data, &lrs.exchanges)
+	if !utf8.Valid(data) {
+		return fmt.Errorf("ratings file contains invalid UTF-8")
+	}
+	if err := validateStorage(data); err != nil {
+		return err
+	}
+	var exchanges StorageData
+	if err := json.Unmarshal(data, &exchanges); err != nil {
+		return err
+	}
+	lrs.exchanges = exchanges
+	return nil
+}
+
+// validateStorage permits omitted legacy fields while rejecting foreign JSON
+// documents whose fields could otherwise be discarded by ExchangeData.
+func validateStorage(data []byte) error {
+	var records map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &records); err != nil {
+		return err
+	}
+	if records == nil {
+		return fmt.Errorf("ratings must be a JSON object")
+	}
+	for name, fields := range records {
+		if fields == nil {
+			return fmt.Errorf("exchange %q must be an object", name)
+		}
+		for category, raw := range fields {
+			if category == "_metadata" {
+				var metadata map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &metadata); err != nil || metadata == nil {
+					return fmt.Errorf("exchange %q has invalid metadata", name)
+				}
+				continue
+			}
+			var ratings []int
+			if err := json.Unmarshal(raw, &ratings); err != nil {
+				return fmt.Errorf("exchange %q category %q: %w", name, category, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (lrs *LevesonRatingSystem) saveToFile() error {
@@ -407,17 +456,13 @@ func (lrs *LevesonRatingSystem) ExportToJSON(outputPath string) error {
 	return os.WriteFile(outputPath, data, 0644)
 }
 
-func (lrs *LevesonRatingSystem) ExportToCSV(outputPath string) (err error) {
-	file, err := os.Create(outputPath)
+func (lrs *LevesonRatingSystem) ExportToCSV(outputPath string) error {
+	file, err := os.CreateTemp(filepath.Dir(outputPath), ".lbtas-csv-*")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		closeErr := file.Close()
-		if err == nil {
-			err = closeErr
-		}
-	}()
+	defer os.Remove(file.Name())
+	defer file.Close()
 
 	writer := csv.NewWriter(file)
 	if err := writer.Write([]string{"exchange", "category", "rating", "index"}); err != nil {
@@ -448,7 +493,13 @@ func (lrs *LevesonRatingSystem) ExportToCSV(outputPath string) (err error) {
 	}
 
 	writer.Flush()
-	return writer.Error()
+	if err := writer.Error(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), outputPath)
 }
 
 func contains(slice []string, item string) bool {
@@ -471,7 +522,9 @@ func createdOrUnknown(created string) string {
 }
 
 func main() {
-	if len(os.Args) < 2 {
+	flags := flag.NewFlagSet("lbtas", flag.ExitOnError)
+	storage := flags.String("storage", "lbtas_ratings.json", "ratings file")
+	flags.Usage = func() {
 		fmt.Println("LBTAS - Leveson-Based Trade Assessment Scale")
 		fmt.Println("\nUsage:")
 		fmt.Println("  lbtas scale")
@@ -481,10 +534,20 @@ func main() {
 		fmt.Println("  lbtas list")
 		fmt.Println("  lbtas report")
 		fmt.Println("  lbtas export <format> <output>")
-		return
+		fmt.Println("\nUse --storage <path> before the command to select a ratings file (default: lbtas_ratings.json).")
+	}
+	_ = flags.Parse(os.Args[1:])
+	if *storage == "" {
+		fmt.Fprintln(os.Stderr, "Error: --storage requires a non-empty path argument")
+		os.Exit(2)
 	}
 
-	command := os.Args[1]
+	args := flags.Args()
+	if len(args) == 0 {
+		flags.Usage()
+		return
+	}
+	command := args[0]
 	if command == "scale" {
 		for _, level := range ratingLevels {
 			sign := ""
@@ -497,22 +560,26 @@ func main() {
 		return
 	}
 
-	storage := "lbtas_ratings.json"
-	system := NewLevesonRatingSystem(storage, nil)
+	system, err := openLevesonRatingSystem(*storage, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not load ratings from %s: %v\n", *storage, err)
+		os.Exit(1)
+	}
+	commandArgs := args[1:]
 
 	switch command {
 	case "rate":
-		rateCommand(system, os.Args)
+		rateCommand(system, commandArgs)
 	case "add":
-		addCommand(system, os.Args)
+		addCommand(system, commandArgs)
 	case "view":
-		viewCommand(system, os.Args)
+		viewCommand(system, commandArgs)
 	case "list":
 		listCommand(system)
 	case "report":
 		reportCommand(system)
 	case "export":
-		exportCommand(system, os.Args)
+		exportCommand(system, commandArgs)
 	default:
 		fmt.Printf("Unknown command: %s\n", command)
 		os.Exit(1)
@@ -520,11 +587,11 @@ func main() {
 }
 
 func rateCommand(system *LevesonRatingSystem, args []string) {
-	if len(args) < 3 {
+	if len(args) < 1 {
 		fmt.Println("Error: Exchange name required")
 		os.Exit(1)
 	}
-	exchange := args[2]
+	exchange := args[0]
 	if !contains(system.GetAllExchanges(), exchange) {
 		if err := system.AddExchange(exchange); err != nil {
 			fmt.Printf("Error: %v\n", err)
@@ -538,13 +605,13 @@ func rateCommand(system *LevesonRatingSystem, args []string) {
 }
 
 func addCommand(system *LevesonRatingSystem, args []string) {
-	if len(args) < 5 {
+	if len(args) < 3 {
 		fmt.Println("Error: exchange, criterion, and rating required")
 		os.Exit(1)
 	}
-	exchange := args[2]
-	criterion := args[3]
-	rating, err := strconv.Atoi(args[4])
+	exchange := args[0]
+	criterion := args[1]
+	rating, err := strconv.Atoi(args[2])
 	if err != nil {
 		fmt.Printf("Error: invalid rating: %v\n", err)
 		os.Exit(1)
@@ -565,11 +632,11 @@ func addCommand(system *LevesonRatingSystem, args []string) {
 }
 
 func viewCommand(system *LevesonRatingSystem, args []string) {
-	if len(args) < 3 {
+	if len(args) < 1 {
 		fmt.Println("Error: Exchange name required")
 		os.Exit(1)
 	}
-	exchange := args[2]
+	exchange := args[0]
 	ratings, err := system.ViewRatings(exchange)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -654,12 +721,12 @@ func reportCommand(system *LevesonRatingSystem) {
 }
 
 func exportCommand(system *LevesonRatingSystem, args []string) {
-	if len(args) < 4 {
+	if len(args) < 2 {
 		fmt.Println("Error: format and output path required")
 		os.Exit(1)
 	}
-	format := args[2]
-	output := args[3]
+	format := args[0]
+	output := args[1]
 
 	var err error
 	switch format {

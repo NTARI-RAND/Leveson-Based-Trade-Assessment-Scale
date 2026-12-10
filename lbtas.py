@@ -17,6 +17,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 import json
 import os
+import tempfile
 import sys
 import argparse
 from typing import Dict, List, Optional
@@ -85,16 +86,24 @@ class LevesonRatingSystem:
             lines.append(f"{indent}{sign} {label:<24}: {dist[str(level)]}")
         return "\n".join(lines)
 
-    def __init__(self, storage_file: Optional[str] = None, categories: Optional[List[str]] = None):
+    def __init__(
+        self,
+        storage_file: Optional[str] = None,
+        categories: Optional[List[str]] = None,
+        *,
+        strict_load: bool = False,
+    ) -> None:
         """
         Initialize the LBTAS rating system.
         
         Args:
             storage_file: Optional path to JSON file for persistent storage
             categories: Custom rating categories (defaults to reliability, usability, performance, support)
+            strict_load: Raise if existing storage cannot be read or loaded.
         """
         self.categories = categories or self.DEFAULT_CATEGORIES.copy()
         self.storage_file = storage_file
+        self._strict_load = strict_load
         self.exchanges = {}
         
         if self.storage_file:
@@ -275,31 +284,68 @@ class LevesonRatingSystem:
     
     def load_from_file(self) -> None:
         """Load exchanges from JSON file."""
-        if not self.storage_file or not os.path.exists(self.storage_file):
+        if not self.storage_file:
             return
         
         try:
             with open(self.storage_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+                if self._strict_load:
+                    self._validate_storage(data)
                 # Validate loaded data structure
                 for exchange_name, exchange_data in data.items():
                     if not isinstance(exchange_data, dict):
                         continue
                     # Ensure all categories exist
                     for category in self.categories:
-                        if category not in exchange_data:
+                        if category not in exchange_data or (
+                            self._strict_load and exchange_data[category] is None
+                        ):
                             exchange_data[category] = []
                     # Ensure metadata exists
                     if '_metadata' not in exchange_data:
                         exchange_data['_metadata'] = {
                             'created': datetime.now().isoformat(),
-                            'total_ratings': sum(len(ratings) for cat, ratings in exchange_data.items() if cat != '_metadata')
+                            'total_ratings': sum(
+                                len(ratings or []) for cat, ratings in exchange_data.items()
+                                if cat != '_metadata'
+                            ),
                         }
+                    elif self._strict_load:
+                        exchange_data['_metadata'].setdefault('total_ratings', sum(
+                            len(ratings or []) for cat, ratings in exchange_data.items()
+                            if cat != '_metadata'
+                        ))
                 
                 self.exchanges = data
+        except FileNotFoundError:
+            return
         except Exception as e:
+            if self._strict_load:
+                raise RuntimeError(
+                    f"Could not load ratings from {self.storage_file}: {e}. "
+                    "Check that the file is readable and contains valid JSON before retrying."
+                ) from e
             print(f"Warning: Could not load from {self.storage_file}: {e}")
     
+    @staticmethod
+    def _validate_storage(data: object) -> None:
+        """Check the ratings shape before assigning decoded CLI storage."""
+        if not isinstance(data, dict):
+            raise ValueError("Ratings must be a JSON object.")
+        for name, exchange in data.items():
+            if not isinstance(exchange, dict):
+                raise ValueError(f"Exchange {name!r} must be an object.")
+            for category, ratings in exchange.items():
+                if category == '_metadata':
+                    if not isinstance(ratings, dict):
+                        raise ValueError(f"Exchange {name!r} has invalid metadata.")
+                elif ratings is not None and (
+                    not isinstance(ratings, list)
+                    or any(type(rating) is not int for rating in ratings)
+                ):
+                    raise ValueError(f"Exchange {name!r} category {category!r} must contain integer ratings.")
+
     def export_to_csv(self, filename: str) -> None:
         """Export ratings to CSV (columns: exchange, category, rating, index).
 
@@ -311,20 +357,26 @@ class LevesonRatingSystem:
         """
         import csv
 
-        with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
-            fieldnames = ['exchange', 'category', 'rating', 'index']
-            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-
-            writer.writeheader()
-            for exchange_name, exchange_data in self.exchanges.items():
-                for category in self.categories:
-                    for index, rating in enumerate(exchange_data[category], start=1):
-                        writer.writerow({
-                            'exchange': exchange_name,
-                            'category': category,
-                            'rating': rating,
-                            'index': index,
-                        })
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode='w', encoding='utf-8', newline='', delete=False,
+                dir=os.path.dirname(filename) or '.', prefix='.lbtas-csv-',
+            ) as csvfile:
+                temporary = csvfile.name
+                writer = csv.writer(csvfile)
+                writer.writerow(('exchange', 'category', 'rating', 'index'))
+                for exchange_name, exchange_data in self.exchanges.items():
+                    for category in self.categories:
+                        writer.writerows(
+                            (exchange_name, category, rating, index)
+                            for index, rating in enumerate(exchange_data[category], start=1)
+                        )
+            os.replace(temporary, filename)
+            temporary = None
+        finally:
+            if temporary is not None:
+                os.unlink(temporary)
 
 
 def _print_view(rating_system, exchange):
@@ -455,10 +507,11 @@ Examples:
         print("\nRatings are never averaged. A rating of -1 records harm.")
         return
     
-    # Initialize rating system
-    rating_system = LevesonRatingSystem(storage_file=args.storage)
-    
     try:
+        rating_system = LevesonRatingSystem(
+            storage_file=args.storage,
+            strict_load=True,
+        )
         if args.command == 'rate':
             if args.exchange not in rating_system.get_all_exchanges():
                 rating_system.add_exchange(args.exchange)
