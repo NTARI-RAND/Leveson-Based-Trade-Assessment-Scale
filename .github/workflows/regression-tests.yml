@@ -1,0 +1,42 @@
+name: Regression tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: |
+          npm install --no-package-lock --no-audit --no-fund
+          python -m pip install -r api/requirements.txt 'httpx2>=2.0.0'
+      - name: Test Go
+        run: go test ./...
+      - name: Test the four reference CLIs
+        run: python -m unittest discover -s tests -v
+      - name: Test the Python event store and validation
+        working-directory: api
+        run: |
+          python test_event_store.py
+          python test_rating_validation.py
+      - name: Test API startup and history
+        run: |
+          python -m unittest api.test_initialization
+          python -m unittest api.test_history

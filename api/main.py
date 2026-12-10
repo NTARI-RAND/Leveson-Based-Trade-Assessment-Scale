@@ -149,7 +149,7 @@ class ExchangeRegistration(BaseModel):
     completed_at: Optional[str] = Field(
         None, description="ISO-8601 completion time; defaults to now if omitted"
     )
-    rating_window_seconds: Optional[int] = Field(
+    rating_window_seconds: Optional[StrictInt] = Field(
         None,
         gt=0,
         description=f"Rating window before a timeout default applies; defaults to {DEFAULT_RATING_WINDOW_SECONDS}s (7 days). Must be positive.",
@@ -300,7 +300,8 @@ def register_exchange(exchange: ExchangeRegistration) -> dict:
     window (SPEC.md §7). Ungated, same posture as POST /ratings.
 
     Validate timezone awareness and deadline arithmetic before storing the
-    completion time and rating window.
+    completion time and rating window. An invalid deadline would otherwise
+    make later timeout checks fail while reading the stored exchange.
     """
     if exchange.completed_at is not None:
         try:

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- API history accepts `limit`, `active_cursor`, and `dismissed_cursor`. It
+  returns `harm_index` and `dismissed_distribution` independently of the page.
+
+### Fixed
+
+- All four reference CLIs reject unreadable rating files before using them.
+- CSV exports quote field content and replace the destination only after writing
+  a complete export.
+- Registration accepts a JSON integer for `rating_window_seconds`. History
+  orders equal timestamps by event ID, and SQLite WAL lets a write commit
+  during a history snapshot.
+
 - The offline `scale` command in all four reference CLIs prints the six rating
   definitions without opening the ratings file.
 

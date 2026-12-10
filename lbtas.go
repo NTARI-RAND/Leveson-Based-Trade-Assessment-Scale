@@ -20,10 +20,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -136,6 +138,11 @@ type LevesonRatingSystem struct {
 }
 
 func NewLevesonRatingSystem(storagePath string, categories []string) *LevesonRatingSystem {
+	system, _ := openLevesonRatingSystem(storagePath, categories)
+	return system
+}
+
+func openLevesonRatingSystem(storagePath string, categories []string) (*LevesonRatingSystem, error) {
 	if len(categories) == 0 {
 		categories = make([]string, len(defaultCategories))
 		copy(categories, defaultCategories)
@@ -147,11 +154,10 @@ func NewLevesonRatingSystem(storagePath string, categories []string) *LevesonRat
 		exchanges:   make(StorageData),
 	}
 
-	if storagePath != "" {
-		lrs.loadFromFile()
+	if storagePath == "" {
+		return lrs, nil
 	}
-
-	return lrs
+	return lrs, lrs.loadFromFile()
 }
 
 func (lrs *LevesonRatingSystem) loadFromFile() error {
@@ -163,7 +169,49 @@ func (lrs *LevesonRatingSystem) loadFromFile() error {
 		return err
 	}
 
-	return json.Unmarshal(data, &lrs.exchanges)
+	if !utf8.Valid(data) {
+		return fmt.Errorf("ratings file contains invalid UTF-8")
+	}
+	if err := validateStorage(data); err != nil {
+		return err
+	}
+	var exchanges StorageData
+	if err := json.Unmarshal(data, &exchanges); err != nil {
+		return err
+	}
+	lrs.exchanges = exchanges
+	return nil
+}
+
+// validateStorage permits omitted legacy fields while rejecting foreign JSON
+// documents whose fields could otherwise be discarded by ExchangeData.
+func validateStorage(data []byte) error {
+	var records map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &records); err != nil {
+		return err
+	}
+	if records == nil {
+		return fmt.Errorf("ratings must be a JSON object")
+	}
+	for name, fields := range records {
+		if fields == nil {
+			return fmt.Errorf("exchange %q must be an object", name)
+		}
+		for category, raw := range fields {
+			if category == "_metadata" {
+				var metadata map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &metadata); err != nil || metadata == nil {
+					return fmt.Errorf("exchange %q has invalid metadata", name)
+				}
+				continue
+			}
+			var ratings []int
+			if err := json.Unmarshal(raw, &ratings); err != nil {
+				return fmt.Errorf("exchange %q category %q: %w", name, category, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (lrs *LevesonRatingSystem) saveToFile() error {
@@ -408,17 +456,13 @@ func (lrs *LevesonRatingSystem) ExportToJSON(outputPath string) error {
 	return os.WriteFile(outputPath, data, 0644)
 }
 
-func (lrs *LevesonRatingSystem) ExportToCSV(outputPath string) (err error) {
-	file, err := os.Create(outputPath)
+func (lrs *LevesonRatingSystem) ExportToCSV(outputPath string) error {
+	file, err := os.CreateTemp(filepath.Dir(outputPath), ".lbtas-csv-*")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		closeErr := file.Close()
-		if err == nil {
-			err = closeErr
-		}
-	}()
+	defer os.Remove(file.Name())
+	defer file.Close()
 
 	writer := csv.NewWriter(file)
 	if err := writer.Write([]string{"exchange", "category", "rating", "index"}); err != nil {
@@ -449,7 +493,13 @@ func (lrs *LevesonRatingSystem) ExportToCSV(outputPath string) (err error) {
 	}
 
 	writer.Flush()
-	return writer.Error()
+	if err := writer.Error(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), outputPath)
 }
 
 func contains(slice []string, item string) bool {
@@ -510,7 +560,11 @@ func main() {
 		return
 	}
 
-	system := NewLevesonRatingSystem(*storage, nil)
+	system, err := openLevesonRatingSystem(*storage, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not load ratings from %s: %v\n", *storage, err)
+		os.Exit(1)
+	}
 	commandArgs := args[1:]
 
 	switch command {
