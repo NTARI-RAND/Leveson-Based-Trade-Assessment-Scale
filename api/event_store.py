@@ -127,9 +127,12 @@ def get_connection(db_path: str = DEFAULT_DB_PATH, *, initialize: bool = True) -
 
 
 def initialize_database(db_path: str = DEFAULT_DB_PATH) -> None:
-    """Create the schema before opening lightweight request connections."""
+    """Create the schema and allow file-backed history readers and writers to overlap."""
     conn = get_connection(db_path)
-    conn.close()
+    try:
+        conn.execute("PRAGMA journal_mode=WAL").close()
+    finally:
+        conn.close()
 
 
 def _init_db(conn: sqlite3.Connection) -> None:
@@ -312,7 +315,7 @@ def get_events_for_party_role(conn: sqlite3.Connection, rated_party: str, role: 
         LEFT JOIN contests c ON c.event_id = re.id
         LEFT JOIN upholds u ON u.event_id = re.id
         WHERE re.rated_party = ? AND re.role = ? AND d.event_id IS NULL
-        ORDER BY re.timestamp
+        ORDER BY re.timestamp, re.id
         """,
         (rated_party, role),
     )
@@ -338,7 +341,7 @@ def get_dismissed_events_for_party_role(
         LEFT JOIN contests c ON c.event_id = re.id
         LEFT JOIN upholds u ON u.event_id = re.id
         WHERE re.rated_party = ? AND re.role = ?
-        ORDER BY re.timestamp
+        ORDER BY re.timestamp, re.id
         """,
         (rated_party, role),
     )
