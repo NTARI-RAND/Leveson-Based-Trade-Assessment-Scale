@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
+use std::path::Path;
 use serde::{Deserialize, Serialize};
 use chrono::Utc;
 
@@ -97,7 +98,8 @@ fn rating_descriptions() -> HashMap<i8, &'static str> {
     map
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
 struct Metadata {
     created: String,
     total_ratings: usize,
@@ -105,12 +107,23 @@ struct Metadata {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ExchangeData {
+    #[serde(default, deserialize_with = "ratings_or_empty")]
     reliability: Vec<i8>,
+    #[serde(default, deserialize_with = "ratings_or_empty")]
     usability: Vec<i8>,
+    #[serde(default, deserialize_with = "ratings_or_empty")]
     performance: Vec<i8>,
+    #[serde(default, deserialize_with = "ratings_or_empty")]
     support: Vec<i8>,
-    #[serde(rename = "_metadata")]
+    #[serde(rename = "_metadata", default)]
     metadata: Metadata,
+}
+
+fn ratings_or_empty<'de, D>(deserializer: D) -> Result<Vec<i8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<i8>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl ExchangeData {
@@ -185,7 +198,10 @@ struct LevesonRatingSystem {
 }
 
 impl LevesonRatingSystem {
-    fn new(storage_path: Option<String>, categories: Option<Vec<String>>) -> Self {
+    fn new(
+        storage_path: Option<String>,
+        categories: Option<Vec<String>>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let categories = categories.unwrap_or_else(|| {
             DEFAULT_CATEGORIES.iter().map(|s| s.to_string()).collect()
         });
@@ -196,21 +212,36 @@ impl LevesonRatingSystem {
             exchanges: HashMap::new(),
         };
 
-        if system.storage_path.is_some() {
-            let _ = system.load_from_file();
-        }
-
-        system
+        system.load_from_file()?;
+        Ok(system)
     }
 
     fn load_from_file(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(path) = &self.storage_path {
-            if std::path::Path::new(path).exists() {
-                let data = fs::read_to_string(path)?;
-                let storage: StorageData = serde_json::from_str(&data)?;
-                self.exchanges = storage.exchanges;
+        let Some(path) = &self.storage_path else { return Ok(()) };
+        let data = match fs::read_to_string(path) {
+            Ok(data) => data,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let raw: serde_json::Value = serde_json::from_str(&data)?;
+        let records = raw.as_object().ok_or("ratings must be a JSON object")?;
+        for (name, entry) in records {
+            let fields = entry.as_object().ok_or_else(|| format!("exchange '{name}' must be an object"))?;
+            for (category, value) in fields {
+                let valid = if category == "_metadata" {
+                    value.is_object()
+                } else {
+                    value.is_null() || value.as_array().is_some_and(|ratings| {
+                        ratings.iter().all(|rating| rating.is_i64() || rating.is_u64())
+                    })
+                };
+                if !valid {
+                    return Err(format!("exchange '{name}' has invalid field '{category}'").into());
+                }
             }
         }
+        let storage: StorageData = serde_json::from_value(raw)?;
+        self.exchanges = storage.exchanges;
         Ok(())
     }
 
@@ -404,8 +435,12 @@ impl LevesonRatingSystem {
     }
 
     fn export_to_csv(&self, output_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let mut wtr = csv::Writer::from_path(output_path)?;
-        wtr.write_record(&["exchange", "category", "rating", "index"])?;
+        let output = Path::new(output_path);
+        let parent = output.parent().filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let mut wtr = csv::Writer::from_writer(temporary.as_file_mut());
+        wtr.write_record(["exchange", "category", "rating", "index"])?;
 
         for (exchange_name, exchange_data) in &self.exchanges {
             for category in &self.categories {
@@ -422,7 +457,8 @@ impl LevesonRatingSystem {
             }
         }
 
-        wtr.flush()?;
+        wtr.into_inner().map_err(|error| error.into_error())?;
+        temporary.persist(output).map_err(|error| error.error)?;
         Ok(())
     }
 }
@@ -455,7 +491,13 @@ fn main() {
     }
 
     let storage = "lbtas_ratings.json".to_string();
-    let mut system = LevesonRatingSystem::new(Some(storage), None);
+    let mut system = match LevesonRatingSystem::new(Some(storage.clone()), None) {
+        Ok(system) => system,
+        Err(err) => {
+            eprintln!("Could not load ratings from {storage}: {err}");
+            std::process::exit(1);
+        }
+    };
 
     match command.as_str() {
         "rate" => {
@@ -514,6 +556,7 @@ fn main() {
             match system.view_ratings(exchange) {
                 Ok(summary) => {
                     let created = system.exchanges.get(exchange)
+                        .filter(|e| !e.metadata.created.is_empty())
                         .map(|e| e.metadata.created.clone())
                         .unwrap_or_else(|| "unknown".to_string());
                     let exchange_total: u64 = summary.ratings.values().map(|b| b.total).sum();

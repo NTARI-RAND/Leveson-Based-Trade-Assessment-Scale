@@ -661,6 +661,21 @@ class HistoryTests(unittest.TestCase):
             [12, 1, 2, 3, 4, 5, 6, 7],
         )
 
+
+    def test_unpaged_timestamp_ties_follow_event_ids(self):
+        """An index ordered by descending ID must not reverse tied details."""
+        with closing(self.connection(initialize=False)) as conn, conn:
+            conn.execute("DROP INDEX idx_rating_events_history")
+            conn.execute("DROP INDEX idx_rating_events_party_role")
+            conn.execute("CREATE INDEX reverse_ties ON rating_events (rated_party, role, timestamp, id DESC)")
+        unpaged = self.read()
+        paged = self.read(limit=100)
+        for collection in ("events", "dismissed"):
+            self.assertEqual(
+                [row["event_id"] for row in unpaged[collection]],
+                [row["event_id"] for row in paged[collection]],
+            )
+
     def test_deep_cursor_page_seeks_past_preceding_rows(self):
         """A cursor page must not scan all earlier events in its partition."""
         from api.history import HistoryQuery, _page
@@ -680,7 +695,9 @@ class HistoryTests(unittest.TestCase):
             conn.set_progress_handler(None, 0)
         self.assertEqual([row["event_id"] for row in rows], [10010, 10011])
         self.assertIsNone(cursor)
-        self.assertLess(len(steps), 20, "Cursor page scanned the preceding history")
+        # Give different SQLite query planners room while ruling out a scan
+        # across the roughly 10,000 preceding input rows.
+        self.assertLess(len(steps), 100, "Cursor page scanned the preceding history")
 
     def test_large_history_materializes_only_bounded_pages(self) -> None:
         with closing(self.connection()) as conn, conn:
