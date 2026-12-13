@@ -449,7 +449,11 @@ Examples:
     subparsers.add_parser('list', help='List all exchanges')
     
     # Report command
-    subparsers.add_parser('report', help='Generate system report')
+    report_parser = subparsers.add_parser('report', help='Generate system report')
+    report_parser.add_argument(
+        '--format', choices=('text', 'json'), default='text',
+        help='Report format (default: text)',
+    )
     
     # Export command
     export_parser = subparsers.add_parser('export', help='Export ratings')
@@ -472,7 +476,7 @@ Examples:
     try:
         rating_system = LevesonRatingSystem(
             storage_file=args.storage,
-            strict_load=args.command in ('add', 'rate'),
+            strict_load=args.command in ('add', 'rate', 'report'),
         )
         if args.command == 'rate':
             if args.exchange not in rating_system.get_all_exchanges():
@@ -492,7 +496,10 @@ Examples:
             _print_list(rating_system)
 
         elif args.command == 'report':
-            _print_report(rating_system)
+            if args.format == 'json':
+                print(json.dumps(rating_system.generate_report(), indent=2))
+            else:
+                _print_report(rating_system)
 
         elif args.command == 'export':
             _export(rating_system, args)
@@ -501,7 +508,8 @@ Examples:
         print("\nOperation cancelled.")
         sys.exit(0)
     except Exception as e:
-        print(f"Error: {e}")
+        error_stream = sys.stderr if args.command == 'report' else sys.stdout
+        print(f"Error: {e}", file=error_stream)
         sys.exit(1)
 
 # Example usage when run as script
