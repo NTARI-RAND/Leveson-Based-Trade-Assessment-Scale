@@ -136,6 +136,9 @@ python3 lbtas.py report
 
 # Export data
 python3 lbtas.py export --format json --output ratings.json
+
+# Export the ratings for one exchange
+python3 lbtas.py export --format csv --exchange "MyService" --output my-service.csv
 ```
 
 For the Go CLI, put `--storage <path>` before the command to use a different
