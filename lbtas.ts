@@ -75,6 +75,15 @@ const RATING_DESCRIPTIONS: { [key: number]: string } = {
   '4': 'Delight - Interaction anticipates the evolution of user practices and concerns post-transaction.'
 };
 
+// Parse a rating typed by a person. The whole value must be an integer on the
+// scale: parseInt would read "2.9" as 2 and "3abc" as 3.
+function parseRating(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) return null;
+  const rating = Number(trimmed);
+  return rating >= -1 && rating <= 4 ? rating : null;
+}
+
 // Short label for each rating level.
 const RATING_LABELS: { [key: string]: string } = {
   '4': 'Delight',
@@ -205,8 +214,8 @@ class LevesonRatingSystem {
     return new Promise((resolve) => {
       const askRating = () => {
         rl.question(`Enter your rating for ${criterion.charAt(0).toUpperCase() + criterion.slice(1)} (-1 to 4): `, (answer) => {
-          const rating = parseInt(answer);
-          if (!isNaN(rating) && rating >= -1 && rating <= 4) {
+          const rating = parseRating(answer);
+          if (rating !== null) {
             rl.close();
             resolve(rating);
           } else {
@@ -407,9 +416,17 @@ async function main() {
         const [, exchange, criterion, ratingStr] = args;
         if (!exchange || !criterion || !ratingStr) {
           console.error('Error: exchange, criterion, and rating required');
+          process.exitCode = 1;
           return;
         }
-        const rating = parseInt(ratingStr);
+        // Validate before creating the exchange, so a rejected rating leaves
+        // the store unchanged.
+        const rating = parseRating(ratingStr);
+        if (rating === null) {
+          console.error(`Error: rating must be a whole number from -1 to 4, got '${ratingStr}'`);
+          process.exitCode = 1;
+          return;
+        }
         if (!system.getAllExchanges().includes(exchange)) {
           system.addExchange(exchange);
         }
