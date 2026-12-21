@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The offline `scale` command in all four reference CLIs prints the six rating
   definitions without opening the ratings file.
 
+### Fixed
+
+- The Python CLI no longer reports success when it cannot save. `add` and
+  `rate` now exit with status 1 and name the ratings file, instead of printing
+  a warning and returning 0 with nothing on disk. Python's
+  `LevesonRatingSystem.save_to_file()` raises `OSError` rather than printing a
+  warning, and a failed save leaves the in-memory ratings as they were. Saves
+  write a temporary file and rename it over the store, so a failure partway
+  through no longer truncates existing ratings.
+
 ## [2.0.0] - 2026-06-28
 
 Distribution release. **Breaking change to the read API:** ratings are no
