@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The offline `scale` command in all four reference CLIs prints the six rating
   definitions without opening the ratings file.
 
+### Fixed
+
+- The Go `rate` command reads every category from one input buffer, so ratings
+  piped in together are all stored. If input ends before every category is
+  rated, it exits with status 1 and leaves the ratings file unchanged instead
+  of prompting forever.
+
 ## [2.0.0] - 2026-06-28
 
 Distribution release. **Breaking change to the read API:** ratings are no
