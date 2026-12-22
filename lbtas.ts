@@ -187,8 +187,12 @@ class LevesonRatingSystem {
     this.saveToFile();
   }
 
-  async getRating(criterion: string): Promise<number> {
-    console.log(`\nRate ${criterion.charAt(0).toUpperCase() + criterion.slice(1)}:`);
+  // Ask for one category's rating. Pass the shared prompt from openPrompt()
+  // when asking several in a row: a new readline interface per category
+  // would let the first one consume every piped line and drop the rest.
+  async getRating(criterion: string, prompt?: RatingPrompt): Promise<number> {
+    const label = criterion.charAt(0).toUpperCase() + criterion.slice(1);
+    console.log(`\nRate ${label}:`);
     console.log('='.repeat(50));
     
     for (const [rating, description] of Object.entries(RATING_DESCRIPTIONS)) {
@@ -197,26 +201,22 @@ class LevesonRatingSystem {
     
     console.log('='.repeat(50));
 
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout
-    });
-
-    return new Promise((resolve) => {
-      const askRating = () => {
-        rl.question(`Enter your rating for ${criterion.charAt(0).toUpperCase() + criterion.slice(1)} (-1 to 4): `, (answer) => {
-          const rating = parseInt(answer);
-          if (!isNaN(rating) && rating >= -1 && rating <= 4) {
-            rl.close();
-            resolve(rating);
-          } else {
-            console.log('Please enter a rating between -1 and 4.');
-            askRating();
-          }
-        });
-      };
-      askRating();
-    });
+    const owned = prompt ?? openPrompt();
+    try {
+      for (;;) {
+        const answer = await owned.ask(`Enter your rating for ${label} (-1 to 4): `);
+        if (answer === null) {
+          throw new Error(`Input ended before a rating was entered for ${label}.`);
+        }
+        const rating = parseInt(answer);
+        if (!isNaN(rating) && rating >= -1 && rating <= 4) {
+          return rating;
+        }
+        console.log('Please enter a rating between -1 and 4.');
+      }
+    } finally {
+      if (!prompt) owned.close();
+    }
   }
 
   async rateExchange(name: string): Promise<void> {
@@ -227,12 +227,22 @@ class LevesonRatingSystem {
     console.log(`\nRating '${name}' using Leveson-Based Trade Assessment Scale`);
     console.log('='.repeat(60));
 
-    for (const criterion of this.categories) {
-      const rating = await this.getRating(criterion);
-      (this.exchanges[name][criterion] as number[]).push(rating);
-      this.exchanges[name]._metadata.total_ratings++;
+    // Collect every category before recording any, so input that ends
+    // partway leaves the exchange and the ratings file unchanged.
+    const ratings: number[] = [];
+    const prompt = openPrompt();
+    try {
+      for (const criterion of this.categories) {
+        ratings.push(await this.getRating(criterion, prompt));
+      }
+    } finally {
+      prompt.close();
     }
 
+    this.categories.forEach((criterion, i) => {
+      (this.exchanges[name][criterion] as number[]).push(ratings[i]);
+    });
+    this.exchanges[name]._metadata.total_ratings += ratings.length;
     this.saveToFile();
     console.log(`\nRating completed for '${name}'!`);
   }
@@ -356,6 +366,33 @@ class LevesonRatingSystem {
 
     fs.writeFileSync(outputPath, lines.join('\n'));
   }
+}
+
+// One line-at-a-time reader over standard input. ask() resolves to null once
+// input has ended. Lines are read through the interface's async iterator,
+// which buffers lines that arrive before the next question is asked.
+interface RatingPrompt {
+  ask(question: string): Promise<string | null>;
+  close(): void;
+}
+
+function openPrompt(): RatingPrompt {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
+  const lines = rl[Symbol.asyncIterator]();
+  return {
+    async ask(question: string): Promise<string | null> {
+      rl.setPrompt(question);
+      rl.prompt();
+      const next = await lines.next();
+      return next.done ? null : next.value;
+    },
+    close(): void {
+      rl.close();
+    }
+  };
 }
 
 // CLI interface
