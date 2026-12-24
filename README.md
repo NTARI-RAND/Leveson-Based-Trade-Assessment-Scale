@@ -138,13 +138,15 @@ python3 lbtas.py report
 python3 lbtas.py export --format json --output ratings.json
 ```
 
-For the Go CLI, put `--storage <path>` before the command to use a different
-ratings file. Without the option, the CLI uses `lbtas_ratings.json` in the
-current directory.
+For the Go, Rust and TypeScript CLIs, put `--storage <path>` before the command
+to use a different ratings file. Without the option, the CLI uses
+`lbtas_ratings.json` in the current directory.
 
 ```bash
 go run lbtas.go --storage backup.json add MyService reliability 3
 go run lbtas.go --storage backup.json view MyService
+cargo run -- --storage backup.json view MyService
+node lbtas.js --storage backup.json view MyService
 ```
 
 ## Storage
