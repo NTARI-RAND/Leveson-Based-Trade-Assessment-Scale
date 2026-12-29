@@ -538,7 +538,7 @@ func rateCommand(system *LevesonRatingSystem, args []string) {
 		os.Exit(1)
 	}
 	exchange := args[0]
-	if !contains(system.GetAllExchanges(), exchange) {
+	if _, exists := system.exchanges[exchange]; !exists {
 		if err := system.AddExchange(exchange); err != nil {
 			fmt.Printf("Error: %v\n", err)
 			os.Exit(1)
@@ -563,7 +563,7 @@ func addCommand(system *LevesonRatingSystem, args []string) {
 		os.Exit(1)
 	}
 
-	if !contains(system.GetAllExchanges(), exchange) {
+	if _, exists := system.exchanges[exchange]; !exists {
 		if err := system.AddExchange(exchange); err != nil {
 			fmt.Printf("Error: %v\n", err)
 			os.Exit(1)
