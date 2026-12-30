@@ -131,6 +131,9 @@ python3 lbtas.py add --exchange "MyService" --criterion reliability --rating 3
 # View ratings
 python3 lbtas.py view --exchange "MyService"
 
+# List exchanges that received a -1 rating
+python3 lbtas.py list --harm-only
+
 # Generate report
 python3 lbtas.py report
 
