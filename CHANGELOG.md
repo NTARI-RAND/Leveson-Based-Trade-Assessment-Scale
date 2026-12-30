@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--storage <path>` before the command selects a ratings file in the Rust and
   TypeScript CLIs, as in the Go CLI.
 
+### Fixed
+
+- The TypeScript CLI accepts only whole-number ratings from -1 to 4. It used
+  to store `2.9` as 2 and `3abc` as 3. A rejected `add` now exits with status 1
+  and leaves the ratings file unchanged, and the interactive prompt asks again.
+
 ## [2.0.0] - 2026-06-28
 
 Distribution release. **Breaking change to the read API:** ratings are no
