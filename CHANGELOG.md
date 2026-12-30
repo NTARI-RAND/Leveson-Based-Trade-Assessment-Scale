@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The offline `scale` command in all four reference CLIs prints the six rating
   definitions without opening the ratings file.
+- `--storage <path>` before the command selects a ratings file in the Rust and
+  TypeScript CLIs, as in the Go CLI.
 
 ## [2.0.0] - 2026-06-28
 

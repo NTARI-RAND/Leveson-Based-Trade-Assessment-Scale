@@ -358,9 +358,26 @@ class LevesonRatingSystem {
   }
 }
 
+// Removes the leading --storage options from args and returns the ratings file.
+// The option is read only before the command, as in the Go CLI.
+function takeStorageOption(args: string[]): string {
+  let storage = 'lbtas_ratings.json';
+  while (args[0] === '--storage' || args[0]?.startsWith('--storage=')) {
+    const option = args.shift()!;
+    const path = option === '--storage' ? args.shift() : option.slice('--storage='.length);
+    if (!path) {
+      console.error('Error: --storage requires a non-empty path argument');
+      process.exit(2);
+    }
+    storage = path;
+  }
+  return storage;
+}
+
 // CLI interface
 async function main() {
   const args = process.argv.slice(2);
+  const storage = takeStorageOption(args);
   
   if (args.length === 0) {
     console.log('LBTAS - Leveson-Based Trade Assessment Scale');
@@ -372,6 +389,7 @@ async function main() {
     console.log('  node lbtas.js list');
     console.log('  node lbtas.js report');
     console.log('  node lbtas.js export <format> <output>');
+    console.log('\nUse --storage <path> before the command to select a ratings file (default: lbtas_ratings.json).');
     return;
   }
 
@@ -385,7 +403,6 @@ async function main() {
     return;
   }
 
-  const storage = 'lbtas_ratings.json';
   const system = new LevesonRatingSystem(storage);
 
   try {
