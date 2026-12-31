@@ -38,6 +38,8 @@ treated as an interchangeable point on a continuous axis.
 
 The project ships four reference CLI implementations that must stay
 **behaviourally identical**: `lbtas.py`, `lbtas.go`, `lbtas.rs`, `lbtas.ts`.
+A new option may arrive in one language first, if an open issue tracks it for
+the other languages.
 A networked API (below) is the production surface and the canonical successor to
 the CLIs. The CLI files are a reference for the scale definitions and storage
 shape; their behaviour must follow this document, not the other way around.
