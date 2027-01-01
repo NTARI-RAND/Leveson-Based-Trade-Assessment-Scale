@@ -304,7 +304,7 @@ class LevesonRatingSystem:
         renamed over the store, so a write that fails partway through leaves
         the previous file unchanged. A read-only store is refused rather than
         replaced, a symlinked store is updated through its link, and the file
-        keeps its permissions.
+        keeps its permissions and, where the system allows it, its owner.
 
         Raises:
             OSError: The ratings could not be saved. Nothing was changed on disk.
@@ -316,22 +316,17 @@ class LevesonRatingSystem:
         temporary = None
         try:
             try:
-                mode = stat.S_IMODE(os.stat(target).st_mode)
+                previous = os.stat(target)
             except FileNotFoundError:
-                mode = None
+                previous = None
             else:
                 # Renaming would overwrite a file its owner has made read-only.
                 if not os.access(target, os.W_OK):
                     raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-            if mode is None:
-                # Match a newly created file: 0666 less the process umask.
-                umask = os.umask(0)
-                os.umask(umask)
-                mode = 0o666 & ~umask
             fd, temporary = tempfile.mkstemp(
                 dir=os.path.dirname(target), prefix='.lbtas-ratings-', suffix='.tmp')
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                os.chmod(temporary, mode)
+                self._set_access(f.fileno(), temporary, previous)
                 json.dump(self.exchanges, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
@@ -349,6 +344,38 @@ class LevesonRatingSystem:
                 except OSError:
                     pass
     
+    @staticmethod
+    def _set_access(fd: int, path: str, previous: Optional[os.stat_result]) -> None:
+        """Give a new store file the owner and permissions of the one it replaces.
+
+        Only the superuser can restore another owner, and a normal user can
+        restore only a group they belong to, so a refusal is not an error. If
+        the group cannot be restored, its access is limited to what everyone
+        has: the file's new group never had the old group's permissions.
+        """
+        if previous is None:
+            # Match a newly created file: 0666 less the process umask.
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        else:
+            mode = previous.st_mode & 0o777
+        if not hasattr(os, 'fchown'):  # Windows
+            os.chmod(path, mode)
+            return
+        if previous is not None:
+            created = os.fstat(fd)
+            if (created.st_uid, created.st_gid) != (previous.st_uid, previous.st_gid):
+                try:
+                    os.fchown(fd, previous.st_uid, previous.st_gid)
+                except OSError:
+                    try:
+                        os.fchown(fd, -1, previous.st_gid)
+                    except OSError:
+                        if created.st_gid != previous.st_gid:
+                            mode &= ~0o070 | (mode & 0o007) << 3
+        os.fchmod(fd, mode)
+
     def load_from_file(self) -> None:
         """Load exchanges from JSON file."""
         if not self.storage_file:

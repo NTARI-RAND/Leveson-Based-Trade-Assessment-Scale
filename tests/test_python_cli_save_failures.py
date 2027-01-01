@@ -144,6 +144,19 @@ class InterruptedWriteTests(unittest.TestCase):
             system.add_exchange("Other")
             self.assertIn("Other", json.loads(store.read_text(encoding="utf-8")))
 
+    def test_failed_first_rating_drops_the_new_exchange(self) -> None:
+        """The add command creates the exchange and the rating in one save."""
+        with tempfile.TemporaryDirectory() as directory:
+            store, original = write_store(directory)
+            system = self.lbtas.LevesonRatingSystem(storage_file=str(store), strict_load=True)
+
+            with mock.patch.object(self.lbtas.os, "replace", side_effect=OSError(5, "I/O error")):
+                with self.assertRaises(OSError):
+                    system._record_rating("Other", "reliability", 3)
+
+            self.assertEqual(system.exchanges, json.loads(original))
+            self.assertEqual(store.read_bytes(), original)
+
 
 class SuccessfulWriteTests(unittest.TestCase):
     """A replacing write must keep what a direct write kept."""
@@ -172,6 +185,57 @@ class SuccessfulWriteTests(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             data = json.loads(target.read_text(encoding="utf-8"))
             self.assertEqual(data["TestService"]["reliability"], [2, 3])
+
+
+@unittest.skipUnless(hasattr(os, "fchown"), "requires POSIX file ownership")
+class OwnershipTests(unittest.TestCase):
+    """Saving as another user, for example with sudo, keeps the store's owner."""
+
+    def save_with(self, fchown, mode: int) -> int:
+        """Save while the new file appears to belong to root; return its mode."""
+        lbtas = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            store, _ = write_store(directory)
+            store.chmod(mode)
+            system = lbtas.LevesonRatingSystem(storage_file=str(store), strict_load=True)
+            self.owner = (store.stat().st_uid, store.stat().st_gid)
+            created = mock.Mock(st_uid=self.owner[0] + 1, st_gid=self.owner[1] + 1)
+            with mock.patch.object(lbtas.os, "fstat", return_value=created), \
+                    mock.patch.object(lbtas.os, "fchown", side_effect=fchown) as self.fchown, \
+                    mock.patch.object(lbtas.os, "fchmod", wraps=os.fchmod) as self.fchmod:
+                system.add_rating("TestService", "reliability", 3)
+            data = json.loads(store.read_text(encoding="utf-8"))
+            self.assertEqual(data["TestService"]["reliability"], [2, 3])
+            return stat.S_IMODE(store.stat().st_mode)
+
+    def test_restores_the_previous_owner(self) -> None:
+        """A rename would otherwise leave the store owned by the saving user."""
+        self.assertEqual(self.save_with(None, 0o640), 0o640)
+        self.fchown.assert_called_once_with(mock.ANY, *self.owner)
+
+    def test_restores_only_the_group_when_the_owner_is_refused(self) -> None:
+        """A normal user can keep a shared group but not give the file away."""
+        def refuse_owner(_fd, uid, _gid):
+            if uid != -1:
+                raise PermissionError(1, "Operation not permitted")
+
+        self.assertEqual(self.save_with(refuse_owner, 0o660), 0o660)
+        self.assertEqual(
+            self.fchown.call_args_list,
+            [mock.call(mock.ANY, *self.owner), mock.call(mock.ANY, -1, self.owner[1])],
+        )
+
+    def test_refused_ownership_still_saves_without_widening_access(self) -> None:
+        """Another group must not gain access the old group had."""
+        refused = PermissionError(1, "Operation not permitted")
+        for mode, expected in ((0o640, 0o600), (0o664, 0o644), (0o644, 0o644)):
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual(self.save_with(refused, mode), expected)
+
+    def test_never_copies_setuid_or_setgid_bits(self) -> None:
+        """A data file under a new owner must not gain privileges."""
+        self.save_with(None, 0o6755)
+        self.fchmod.assert_called_once_with(mock.ANY, 0o755)
 
 
 if __name__ == "__main__":

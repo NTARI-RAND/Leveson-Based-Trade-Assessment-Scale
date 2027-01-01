@@ -35,7 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LevesonRatingSystem.save_to_file()` raises `OSError` rather than printing a
   warning, and a failed save leaves the in-memory ratings as they were. Saves
   write a temporary file and rename it over the store, so a failure partway
-  through no longer truncates existing ratings.
+  through no longer truncates existing ratings. The file keeps its permissions
+  and, where the system allows it, its owner, so one `add` run with `sudo` does
+  not lock out later ones.
 
 ## [2.0.0] - 2026-06-28
 
