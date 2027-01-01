@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -135,6 +136,10 @@ type LevesonRatingSystem struct {
 	categories  []string
 	storagePath string
 	exchanges   StorageData
+	// input is the one buffered reader over stdin that every prompt shares.
+	// A new bufio.Reader per prompt would buffer piped lines meant for the
+	// next category and then drop them.
+	input *bufio.Reader
 }
 
 func NewLevesonRatingSystem(storagePath string, categories []string) *LevesonRatingSystem {
@@ -247,6 +252,14 @@ func (lrs *LevesonRatingSystem) AddExchange(name string) error {
 }
 
 func (lrs *LevesonRatingSystem) AddRating(exchangeName, criterion string, rating int) error {
+	if err := lrs.appendRating(exchangeName, criterion, rating); err != nil {
+		return err
+	}
+	return lrs.saveToFile()
+}
+
+// appendRating validates and records one rating in memory without saving.
+func (lrs *LevesonRatingSystem) appendRating(exchangeName, criterion string, rating int) error {
 	exchange, exists := lrs.exchanges[exchangeName]
 	if !exists {
 		return fmt.Errorf("exchange '%s' does not exist", exchangeName)
@@ -273,12 +286,13 @@ func (lrs *LevesonRatingSystem) AddRating(exchangeName, criterion string, rating
 
 	exchange.Metadata.TotalRatings++
 	lrs.exchanges[exchangeName] = exchange
-
-	return lrs.saveToFile()
+	return nil
 }
 
 func (lrs *LevesonRatingSystem) GetRating(criterion string) (int, error) {
-	reader := bufio.NewReader(os.Stdin)
+	if lrs.input == nil {
+		lrs.input = bufio.NewReader(os.Stdin)
+	}
 
 	fmt.Printf("\nRate %s:\n", strings.Title(criterion))
 	fmt.Println(strings.Repeat("=", 50))
@@ -291,7 +305,16 @@ func (lrs *LevesonRatingSystem) GetRating(criterion string) (int, error) {
 
 	for {
 		fmt.Printf("Enter your rating for %s (-1 to 4): ", strings.Title(criterion))
-		input, _ := reader.ReadString('\n')
+		input, err := lrs.input.ReadString('\n')
+		// A final line without a newline still counts as an answer; only
+		// end of input with nothing read means no answer is coming.
+		if err != nil && (err != io.EOF || input == "") {
+			fmt.Println()
+			if err == io.EOF {
+				return 0, fmt.Errorf("input ended before a rating was entered for %s", strings.Title(criterion))
+			}
+			return 0, fmt.Errorf("read rating for %s: %w", strings.Title(criterion), err)
+		}
 		input = strings.TrimSpace(input)
 
 		rating, err := strconv.Atoi(input)
@@ -311,15 +334,24 @@ func (lrs *LevesonRatingSystem) RateExchange(name string) error {
 	fmt.Printf("\nRating '%s' using Leveson-Based Trade Assessment Scale\n", name)
 	fmt.Println(strings.Repeat("=", 60))
 
+	// Collect every category before recording any, so input that ends
+	// partway leaves the exchange and the ratings file unchanged.
+	ratings := make([]int, 0, len(lrs.categories))
 	for _, criterion := range lrs.categories {
 		rating, err := lrs.GetRating(criterion)
 		if err != nil {
 			return err
 		}
+		ratings = append(ratings, rating)
+	}
 
-		if err := lrs.AddRating(name, criterion, rating); err != nil {
+	for i, criterion := range lrs.categories {
+		if err := lrs.appendRating(name, criterion, ratings[i]); err != nil {
 			return err
 		}
+	}
+	if err := lrs.saveToFile(); err != nil {
+		return err
 	}
 
 	fmt.Printf("\nRating completed for '%s'!\n", name)
@@ -592,7 +624,7 @@ func rateCommand(system *LevesonRatingSystem, args []string) {
 		os.Exit(1)
 	}
 	exchange := args[0]
-	if !contains(system.GetAllExchanges(), exchange) {
+	if _, exists := system.exchanges[exchange]; !exists {
 		if err := system.AddExchange(exchange); err != nil {
 			fmt.Printf("Error: %v\n", err)
 			os.Exit(1)
@@ -617,7 +649,7 @@ func addCommand(system *LevesonRatingSystem, args []string) {
 		os.Exit(1)
 	}
 
-	if !contains(system.GetAllExchanges(), exchange) {
+	if _, exists := system.exchanges[exchange]; !exists {
 		if err := system.AddExchange(exchange); err != nil {
 			fmt.Printf("Error: %v\n", err)
 			os.Exit(1)
