@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rated, it exits with status 1 and leaves the ratings file unchanged instead
   of prompting forever.
 
+### Fixed
+
+- The TypeScript `rate` command reads every category from one input stream,
+  so ratings piped in together are all stored. If input ends before every
+  category is rated, it exits with status 1 and stores none of those ratings,
+  instead of exiting 0. An existing exchange is unchanged. A new exchange is
+  still added to the ratings file, with no ratings.
+
 ## [2.0.0] - 2026-06-28
 
 Distribution release. **Breaking change to the read API:** ratings are no
