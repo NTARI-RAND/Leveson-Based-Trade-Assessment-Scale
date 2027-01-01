@@ -111,7 +111,13 @@ class LevesonRatingSystem:
         """Add a new exchange to the system."""
         if name in self.exchanges:
             raise ValueError(f"Exchange '{name}' already exists.")
-        
+
+        self._create_exchange(name)
+        if self.storage_file:
+            self.save_to_file()
+
+    def _create_exchange(self, name: str) -> None:
+        """Initialize an exchange in memory."""
         self.exchanges[name] = {
             category: [] for category in self.categories
         }
@@ -119,10 +125,7 @@ class LevesonRatingSystem:
             'created': datetime.now().isoformat(),
             'total_ratings': 0
         }
-        
-        if self.storage_file:
-            self.save_to_file()
-    
+
     def add_rating(self, exchange_name: str, criterion: str, rating: int) -> None:
         """
         Add a rating programmatically (non-interactive).
@@ -134,13 +137,18 @@ class LevesonRatingSystem:
         """
         if exchange_name not in self.exchanges:
             raise ValueError(f"Exchange '{exchange_name}' does not exist.")
-        
+        self._record_rating(exchange_name, criterion, rating)
+
+    def _record_rating(self, exchange_name: str, criterion: str, rating: int) -> None:
+        """Validate a rating, then save it with its exchange."""
         if criterion not in self.categories:
             raise ValueError(f"Criterion '{criterion}' not in valid categories: {self.categories}")
         
         if not isinstance(rating, int) or rating < -1 or rating > 4:
             raise ValueError(f"Rating must be integer between -1 and 4, got {rating}")
-        
+
+        if exchange_name not in self.exchanges:
+            self._create_exchange(exchange_name)
         self.exchanges[exchange_name][criterion].append(rating)
         self.exchanges[exchange_name]['_metadata']['total_ratings'] += 1
         
@@ -314,8 +322,10 @@ class LevesonRatingSystem:
                 ) from e
             print(f"Warning: Could not load from {self.storage_file}: {e}")
     
-    def export_to_csv(self, filename: str) -> None:
+    def export_to_csv(self, filename: str, *, exchange: Optional[str] = None) -> None:
         """Export ratings to CSV (columns: exchange, category, rating, index).
+
+        If an exchange is specified, export only that exchange.
 
         No timestamp column: the CLI store does not record per-rating times, so
         writing ``datetime.now()`` on every row would falsely imply each rating
@@ -325,12 +335,18 @@ class LevesonRatingSystem:
         """
         import csv
 
+        exchanges = self.exchanges
+        if exchange is not None:
+            if exchange not in exchanges:
+                raise ValueError(f"Exchange '{exchange}' does not exist.")
+            exchanges = {exchange: exchanges[exchange]}
+
         with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
             fieldnames = ['exchange', 'category', 'rating', 'index']
             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
 
             writer.writeheader()
-            for exchange_name, exchange_data in self.exchanges.items():
+            for exchange_name, exchange_data in exchanges.items():
                 for category in self.categories:
                     for index, rating in enumerate(exchange_data[category], start=1):
                         writer.writerow({
@@ -355,20 +371,24 @@ def _print_view(rating_system, exchange):
         print(LevesonRatingSystem._format_distribution(block['distribution']))
 
 
-def _print_list(rating_system):
-    exchanges = rating_system.get_all_exchanges()
-    if exchanges:
-        print("Registered exchanges:")
-        for exchange in exchanges:
-            ratings = rating_system.view_ratings(exchange)
-            total = sum(block['total'] for block in ratings.values())
-            harm = sum(block['distribution']['-1'] for block in ratings.values())
-            line = f"  {exchange} ({total} ratings)"
-            if harm > 0:
-                line += f", {harm}x -1 No Trust"
-            print(line)
-    else:
-        print("No exchanges registered.")
+def _print_list(rating_system: LevesonRatingSystem, *, harm_only: bool = False) -> None:
+    """Print exchange totals and harm counts, optionally excluding clean exchanges."""
+    printed = False
+    for exchange in rating_system.get_all_exchanges():
+        ratings = rating_system.view_ratings(exchange)
+        harm = sum(block['distribution']['-1'] for block in ratings.values())
+        if harm_only and harm == 0:
+            continue
+        if not printed:
+            print("Harm-flagged exchanges:" if harm_only else "Registered exchanges:")
+            printed = True
+        total = sum(block['total'] for block in ratings.values())
+        line = f"  {exchange} ({total} ratings)"
+        if harm > 0:
+            line += f", {harm}x -1 No Trust"
+        print(line)
+    if not printed:
+        print("No harm-flagged exchanges." if harm_only else "No exchanges registered.")
 
 
 def _print_report(rating_system):
@@ -399,12 +419,15 @@ def _print_report(rating_system):
             print(f"  {exchange_name}: {count}x -1")
 
 
-def _export(rating_system, args):
+def _export(rating_system: LevesonRatingSystem, args: argparse.Namespace) -> None:
+    """Export ratings using the requested format and exchange selection."""
     if args.format == 'json':
+        if args.exchange is not None:
+            raise ValueError("--exchange requires --format csv")
         with open(args.output, 'w') as f:
             json.dump(rating_system.exchanges, f, indent=2)
     elif args.format == 'csv':
-        rating_system.export_to_csv(args.output)
+        rating_system.export_to_csv(args.output, exchange=args.exchange)
     print(f"Exported to {args.output}")
 
 
@@ -446,7 +469,10 @@ Examples:
     view_parser.add_argument('--exchange', required=True, help='Exchange name to view')
     
     # List command
-    subparsers.add_parser('list', help='List all exchanges')
+    list_parser = subparsers.add_parser('list', help='List exchanges')
+    list_parser.add_argument(
+        '--harm-only', action='store_true', help='Show only exchanges with a -1 rating'
+    )
     
     # Report command
     subparsers.add_parser('report', help='Generate system report')
@@ -455,6 +481,7 @@ Examples:
     export_parser = subparsers.add_parser('export', help='Export ratings')
     export_parser.add_argument('--format', choices=['json', 'csv'], default='json', help='Export format')
     export_parser.add_argument('--output', required=True, help='Output filename')
+    export_parser.add_argument('--exchange', help='Export one exchange (CSV only)')
     
     args = parser.parse_args()
     
@@ -480,16 +507,14 @@ Examples:
             rating_system.rate_exchange(args.exchange)
             
         elif args.command == 'add':
-            if args.exchange not in rating_system.get_all_exchanges():
-                rating_system.add_exchange(args.exchange)
-            rating_system.add_rating(args.exchange, args.criterion, args.rating)
+            rating_system._record_rating(args.exchange, args.criterion, args.rating)
             print(f"Added rating {args.rating} for {args.criterion} to {args.exchange}")
             
         elif args.command == 'view':
             _print_view(rating_system, args.exchange)
 
         elif args.command == 'list':
-            _print_list(rating_system)
+            _print_list(rating_system, harm_only=args.harm_only)
 
         elif args.command == 'report':
             _print_report(rating_system)

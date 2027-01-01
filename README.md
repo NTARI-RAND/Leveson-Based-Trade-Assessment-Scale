@@ -131,20 +131,28 @@ python3 lbtas.py add --exchange "MyService" --criterion reliability --rating 3
 # View ratings
 python3 lbtas.py view --exchange "MyService"
 
+# List exchanges that received a -1 rating
+python3 lbtas.py list --harm-only
+
 # Generate report
 python3 lbtas.py report
 
 # Export data
 python3 lbtas.py export --format json --output ratings.json
+
+# Export the ratings for one exchange
+python3 lbtas.py export --format csv --exchange "MyService" --output my-service.csv
 ```
 
-For the Go CLI, put `--storage <path>` before the command to use a different
-ratings file. Without the option, the CLI uses `lbtas_ratings.json` in the
-current directory.
+For the Go, Rust and TypeScript CLIs, put `--storage <path>` before the command
+to use a different ratings file. Without the option, the CLI uses
+`lbtas_ratings.json` in the current directory.
 
 ```bash
 go run lbtas.go --storage backup.json add MyService reliability 3
 go run lbtas.go --storage backup.json view MyService
+cargo run -- --storage backup.json view MyService
+node lbtas.js --storage backup.json view MyService
 ```
 
 ## Storage

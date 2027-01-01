@@ -75,6 +75,15 @@ const RATING_DESCRIPTIONS: { [key: number]: string } = {
   '4': 'Delight - Interaction anticipates the evolution of user practices and concerns post-transaction.'
 };
 
+// Parse a rating typed by a person. The whole value must be an integer on the
+// scale: parseInt would read "2.9" as 2 and "3abc" as 3.
+function parseRating(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) return null;
+  const rating = Number(trimmed);
+  return rating >= -1 && rating <= 4 ? rating : null;
+}
+
 // Short label for each rating level.
 const RATING_LABELS: { [key: string]: string } = {
   '4': 'Delight',
@@ -208,8 +217,8 @@ class LevesonRatingSystem {
         if (answer === null) {
           throw new Error(`Input ended before a rating was entered for ${label}.`);
         }
-        const rating = parseInt(answer);
-        if (!isNaN(rating) && rating >= -1 && rating <= 4) {
+        const rating = parseRating(answer);
+        if (rating !== null) {
           return rating;
         }
         console.log('Please enter a rating between -1 and 4.');
@@ -395,9 +404,26 @@ function openPrompt(): RatingPrompt {
   };
 }
 
+// Removes the leading --storage options from args and returns the ratings file.
+// The option is read only before the command, as in the Go CLI.
+function takeStorageOption(args: string[]): string {
+  let storage = 'lbtas_ratings.json';
+  while (args[0] === '--storage' || args[0]?.startsWith('--storage=')) {
+    const option = args.shift()!;
+    const path = option === '--storage' ? args.shift() : option.slice('--storage='.length);
+    if (!path) {
+      console.error('Error: --storage requires a non-empty path argument');
+      process.exit(2);
+    }
+    storage = path;
+  }
+  return storage;
+}
+
 // CLI interface
 async function main() {
   const args = process.argv.slice(2);
+  const storage = takeStorageOption(args);
   
   if (args.length === 0) {
     console.log('LBTAS - Leveson-Based Trade Assessment Scale');
@@ -409,6 +435,7 @@ async function main() {
     console.log('  node lbtas.js list');
     console.log('  node lbtas.js report');
     console.log('  node lbtas.js export <format> <output>');
+    console.log('\nUse --storage <path> before the command to select a ratings file (default: lbtas_ratings.json).');
     return;
   }
 
@@ -422,7 +449,6 @@ async function main() {
     return;
   }
 
-  const storage = 'lbtas_ratings.json';
   const system = new LevesonRatingSystem(storage);
 
   try {
@@ -444,9 +470,17 @@ async function main() {
         const [, exchange, criterion, ratingStr] = args;
         if (!exchange || !criterion || !ratingStr) {
           console.error('Error: exchange, criterion, and rating required');
+          process.exitCode = 1;
           return;
         }
-        const rating = parseInt(ratingStr);
+        // Validate before creating the exchange, so a rejected rating leaves
+        // the store unchanged.
+        const rating = parseRating(ratingStr);
+        if (rating === null) {
+          console.error(`Error: rating must be a whole number from -1 to 4, got '${ratingStr}'`);
+          process.exitCode = 1;
+          return;
+        }
         if (!system.getAllExchanges().includes(exchange)) {
           system.addExchange(exchange);
         }

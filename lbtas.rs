@@ -427,8 +427,31 @@ impl LevesonRatingSystem {
     }
 }
 
+// Removes the leading --storage options from args and returns the ratings file.
+// The option is read only before the command, as in the Go CLI.
+fn take_storage_option(args: &mut Vec<String>) -> String {
+    let mut storage = "lbtas_ratings.json".to_string();
+    while let Some(option) = args.get(1) {
+        let (path, used) = if option == "--storage" {
+            (args.get(2).cloned().unwrap_or_default(), 2)
+        } else if let Some(path) = option.strip_prefix("--storage=") {
+            (path.to_string(), 1)
+        } else {
+            break;
+        };
+        if path.is_empty() {
+            eprintln!("Error: --storage requires a non-empty path argument");
+            std::process::exit(2);
+        }
+        args.drain(1..1 + used);
+        storage = path;
+    }
+    storage
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let storage = take_storage_option(&mut args);
 
     if args.len() < 2 {
         println!("LBTAS - Leveson-Based Trade Assessment Scale");
@@ -440,6 +463,7 @@ fn main() {
         println!("  lbtas list");
         println!("  lbtas report");
         println!("  lbtas export <format> <output>");
+        println!("\nUse --storage <path> before the command to select a ratings file (default: lbtas_ratings.json).");
         return;
     }
 
@@ -454,7 +478,6 @@ fn main() {
         return;
     }
 
-    let storage = "lbtas_ratings.json".to_string();
     let mut system = LevesonRatingSystem::new(Some(storage), None);
 
     match command.as_str() {
