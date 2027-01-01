@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rated, it exits with status 1 and leaves the ratings file unchanged instead
   of prompting forever.
 
+### Fixed
+
+- The Python CLI no longer reports success when it cannot save. `add` and
+  `rate` now exit with status 1 and name the ratings file, instead of printing
+  a warning and returning 0 with nothing on disk. Python's
+  `LevesonRatingSystem.save_to_file()` raises `OSError` rather than printing a
+  warning, and a failed save leaves the in-memory ratings as they were. Saves
+  write a temporary file and rename it over the store, so a failure partway
+  through no longer truncates existing ratings. The file keeps its permissions
+  and, where the system allows it, its owner, so one `add` run with `sudo` does
+  not lock out later ones.
+
 ## [2.0.0] - 2026-06-28
 
 Distribution release. **Breaking change to the read API:** ratings are no

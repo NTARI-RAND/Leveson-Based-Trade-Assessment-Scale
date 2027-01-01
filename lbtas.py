@@ -15,8 +15,13 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 """
 
+import copy
+import errno
 import json
+import os
+import stat
 import sys
+import tempfile
 import argparse
 from typing import Dict, List, Optional
 from datetime import datetime
@@ -112,9 +117,9 @@ class LevesonRatingSystem:
         if name in self.exchanges:
             raise ValueError(f"Exchange '{name}' already exists.")
 
+        previous = copy.deepcopy(self.exchanges)
         self._create_exchange(name)
-        if self.storage_file:
-            self.save_to_file()
+        self._save_or_restore(previous)
 
     def _create_exchange(self, name: str) -> None:
         """Initialize an exchange in memory."""
@@ -147,13 +152,14 @@ class LevesonRatingSystem:
         if not isinstance(rating, int) or rating < -1 or rating > 4:
             raise ValueError(f"Rating must be integer between -1 and 4, got {rating}")
 
+        # Taken first, so a failed first rating also drops the new exchange.
+        previous = copy.deepcopy(self.exchanges)
         if exchange_name not in self.exchanges:
             self._create_exchange(exchange_name)
         self.exchanges[exchange_name][criterion].append(rating)
         self.exchanges[exchange_name]['_metadata']['total_ratings'] += 1
         
-        if self.storage_file:
-            self.save_to_file()
+        self._save_or_restore(previous)
     
     def get_rating(self, criterion: str) -> int:
         """Get a rating from the user for a specific criterion (interactive)."""
@@ -186,13 +192,13 @@ class LevesonRatingSystem:
         print(f"\nRating '{name}' using Leveson-Based Trade Assessment Scale")
         print("=" * 60)
         
+        previous = copy.deepcopy(self.exchanges)
         for criterion in self.categories:
             rating = self.get_rating(criterion)
             self.exchanges[name][criterion].append(rating)
             self.exchanges[name]['_metadata']['total_ratings'] += 1
         
-        if self.storage_file:
-            self.save_to_file()
+        self._save_or_restore(previous)
         
         print(f"\nRating completed for '{name}'!")
     
@@ -277,17 +283,99 @@ class LevesonRatingSystem:
             'generated_at': datetime.now().isoformat(),
         }
     
-    def save_to_file(self) -> None:
-        """Save exchanges to JSON file."""
+    def _save_or_restore(self, previous: Dict) -> None:
+        """Save, or put back the exchanges as they were and re-raise.
+
+        Keeping memory equal to disk after a failed save means a caller that
+        retries records the change once, not twice.
+        """
         if not self.storage_file:
             return
-        
         try:
-            with open(self.storage_file, 'w', encoding='utf-8') as f:
+            self.save_to_file()
+        except BaseException:
+            self.exchanges = previous
+            raise
+
+    def save_to_file(self) -> None:
+        """Save exchanges to the JSON storage file.
+
+        The data is written to a temporary file in the same directory and then
+        renamed over the store, so a write that fails partway through leaves
+        the previous file unchanged. A read-only store is refused rather than
+        replaced, a symlinked store is updated through its link, and the file
+        keeps its permissions and, where the system allows it, its owner.
+
+        Raises:
+            OSError: The ratings could not be saved. Nothing was changed on disk.
+        """
+        if not self.storage_file:
+            return
+
+        target = os.path.realpath(self.storage_file)
+        temporary = None
+        try:
+            try:
+                previous = os.stat(target)
+            except FileNotFoundError:
+                previous = None
+            else:
+                # Renaming would overwrite a file its owner has made read-only.
+                if not os.access(target, os.W_OK):
+                    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            fd, temporary = tempfile.mkstemp(
+                dir=os.path.dirname(target), prefix='.lbtas-ratings-', suffix='.tmp')
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                self._set_access(f.fileno(), temporary, previous)
                 json.dump(self.exchanges, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            print(f"Warning: Could not save to {self.storage_file}: {e}")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary, target)
+            temporary = None
+        except OSError as e:
+            reason = e.strerror or str(e)
+            error = OSError(f"Could not save ratings to {self.storage_file}: {reason}")
+            error.errno = e.errno
+            raise error from e
+        finally:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
     
+    @staticmethod
+    def _set_access(fd: int, path: str, previous: Optional[os.stat_result]) -> None:
+        """Give a new store file the owner and permissions of the one it replaces.
+
+        Only the superuser can restore another owner, and a normal user can
+        restore only a group they belong to, so a refusal is not an error. If
+        the group cannot be restored, its access is limited to what everyone
+        has: the file's new group never had the old group's permissions.
+        """
+        if previous is None:
+            # Match a newly created file: 0666 less the process umask.
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        else:
+            mode = previous.st_mode & 0o777
+        if not hasattr(os, 'fchown'):  # Windows
+            os.chmod(path, mode)
+            return
+        if previous is not None:
+            created = os.fstat(fd)
+            if (created.st_uid, created.st_gid) != (previous.st_uid, previous.st_gid):
+                try:
+                    os.fchown(fd, previous.st_uid, previous.st_gid)
+                except OSError:
+                    try:
+                        os.fchown(fd, -1, previous.st_gid)
+                    except OSError:
+                        if created.st_gid != previous.st_gid:
+                            mode &= ~0o070 | (mode & 0o007) << 3
+        os.fchmod(fd, mode)
+
     def load_from_file(self) -> None:
         """Load exchanges from JSON file."""
         if not self.storage_file:
