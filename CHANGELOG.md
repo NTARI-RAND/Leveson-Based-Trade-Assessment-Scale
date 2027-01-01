@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- API history accepts `limit`, `active_cursor`, and `dismissed_cursor`. It
+  returns `harm_index` and `dismissed_distribution` independently of the page.
 - The offline `scale` command in all four reference CLIs prints the six rating
   definitions without opening the ratings file.
 - `--storage <path>` before the command selects a ratings file in the Rust and
@@ -16,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- All four reference CLIs reject unreadable rating files before using them.
+- CSV exports quote field content and replace the destination only after writing
+  a complete export. They follow symbolic links, keep an existing report's mode,
+  and write directly to targets such as `/dev/stdout`.
+- Registration accepts a JSON integer for `rating_window_seconds`. History
+  orders equal timestamps by event ID, and SQLite WAL lets a write commit
+  during a history snapshot.
 - The TypeScript CLI accepts only whole-number ratings from -1 to 4. It used
   to store `2.9` as 2 and `3abc` as 3. A rejected `add` now exits with status 1
   and leaves the ratings file unchanged, and the interactive prompt asks again.

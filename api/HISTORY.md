@@ -93,9 +93,12 @@ before its first summary query and releases it after summaries, index and event
 arrays have been read. A concurrent rating, dismissal, contest or uphold cannot
 split that response across different database snapshots. No persistent snapshot
 is held across HTTP calls.
-With SQLite's default rollback journal, that read can delay a concurrent write
-from committing. If the read still holds its lock after the writer's busy timeout
-(five seconds by default), the write can fail with `database is locked`.
+Startup enables SQLite write-ahead logging (WAL) for the local file-backed
+store. A history read can keep its snapshot while a concurrent writer commits.
+Use local storage with room for SQLite's `-wal` and `-shm` sidecar files.
+For live backups use SQLite's backup facilities so committed WAL entries are
+included. Long-running reads can delay WAL checkpointing, and concurrent writes
+still serialize under SQLite's busy timeout.
 
 Later requests see later committed state. Appends are ordered by their stored
 timestamp and ID. A dismissal can move an older event from the active collection

@@ -19,7 +19,7 @@ reference implementations.
 |------|----------|---------------------|
 | `lbtas.py` | Python ≥3.8 | standard library only |
 | `lbtas.go` | Go ≥1.21 | `go.mod` (standard library only) |
-| `lbtas.rs` | Rust 2021 | `Cargo.toml` (serde, serde_json, chrono, csv) |
+| `lbtas.rs` | Rust 2021 | `Cargo.toml` (serde, serde_json, chrono, csv, tempfile) |
 | `lbtas.ts` | TypeScript ≥5 / Node ≥16 | `package.json`, `tsconfig.json` |
 
 `LICENSE` is the canonical AGPL-3.0 text. `CHANGELOG.md` records the release

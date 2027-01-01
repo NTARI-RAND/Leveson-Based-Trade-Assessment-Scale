@@ -15,10 +15,14 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 """
 
+import contextlib
 import json
+import os
+import stat
 import sys
 import argparse
-from typing import Dict, List, Optional
+import uuid
+from typing import Dict, Iterator, List, Optional, TextIO
 from datetime import datetime
 
 __version__ = "2.0.0"
@@ -296,20 +300,32 @@ class LevesonRatingSystem:
         try:
             with open(self.storage_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+                if self._strict_load:
+                    self._validate_storage(data)
                 # Validate loaded data structure
                 for exchange_name, exchange_data in data.items():
                     if not isinstance(exchange_data, dict):
                         continue
                     # Ensure all categories exist
                     for category in self.categories:
-                        if category not in exchange_data:
+                        if category not in exchange_data or (
+                            self._strict_load and exchange_data[category] is None
+                        ):
                             exchange_data[category] = []
                     # Ensure metadata exists
                     if '_metadata' not in exchange_data:
                         exchange_data['_metadata'] = {
                             'created': datetime.now().isoformat(),
-                            'total_ratings': sum(len(ratings) for cat, ratings in exchange_data.items() if cat != '_metadata')
+                            'total_ratings': sum(
+                                len(ratings or []) for cat, ratings in exchange_data.items()
+                                if cat != '_metadata'
+                            ),
                         }
+                    elif self._strict_load:
+                        exchange_data['_metadata'].setdefault('total_ratings', sum(
+                            len(ratings or []) for cat, ratings in exchange_data.items()
+                            if cat != '_metadata'
+                        ))
                 
                 self.exchanges = data
         except FileNotFoundError:
@@ -322,6 +338,24 @@ class LevesonRatingSystem:
                 ) from e
             print(f"Warning: Could not load from {self.storage_file}: {e}")
     
+    @staticmethod
+    def _validate_storage(data: object) -> None:
+        """Check the ratings shape before assigning decoded CLI storage."""
+        if not isinstance(data, dict):
+            raise ValueError("Ratings must be a JSON object.")
+        for name, exchange in data.items():
+            if not isinstance(exchange, dict):
+                raise ValueError(f"Exchange {name!r} must be an object.")
+            for category, ratings in exchange.items():
+                if category == '_metadata':
+                    if not isinstance(ratings, dict):
+                        raise ValueError(f"Exchange {name!r} has invalid metadata.")
+                elif ratings is not None and (
+                    not isinstance(ratings, list)
+                    or any(type(rating) is not int for rating in ratings)
+                ):
+                    raise ValueError(f"Exchange {name!r} category {category!r} must contain integer ratings.")
+
     def export_to_csv(self, filename: str, *, exchange: Optional[str] = None) -> None:
         """Export ratings to CSV (columns: exchange, category, rating, index).
 
@@ -341,20 +375,56 @@ class LevesonRatingSystem:
                 raise ValueError(f"Exchange '{exchange}' does not exist.")
             exchanges = {exchange: exchanges[exchange]}
 
-        with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
-            fieldnames = ['exchange', 'category', 'rating', 'index']
-            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-
-            writer.writeheader()
+        with _open_report(filename) as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(('exchange', 'category', 'rating', 'index'))
             for exchange_name, exchange_data in exchanges.items():
                 for category in self.categories:
-                    for index, rating in enumerate(exchange_data[category], start=1):
-                        writer.writerow({
-                            'exchange': exchange_name,
-                            'category': category,
-                            'rating': rating,
-                            'index': index,
-                        })
+                    writer.writerows(
+                        (exchange_name, category, rating, index)
+                        for index, rating in enumerate(exchange_data[category], start=1)
+                    )
+
+
+@contextlib.contextmanager
+def _open_report(filename: str) -> Iterator[TextIO]:
+    """Open a report that replaces its target only once it is complete.
+
+    Symbolic links are followed and an existing report keeps its mode. A
+    target that cannot be replaced, such as /dev/stdout, is written directly.
+    """
+    try:
+        status = os.stat(filename)
+    except FileNotFoundError:
+        status = None
+    target = os.path.realpath(filename)
+    if (
+        (status is None and os.path.islink(filename))
+        or (status is not None and not stat.S_ISREG(status.st_mode))
+        or target.startswith('/dev/')
+    ):
+        with open(filename, 'w', newline='', encoding='utf-8') as report:
+            yield report
+        return
+
+    if status is not None:
+        # Opening without truncating refuses a report this user cannot write.
+        os.close(os.open(target, os.O_WRONLY))
+    temporary = os.path.join(os.path.dirname(target), f'.lbtas-csv-{uuid.uuid4().hex}')
+    # A new report gets the default mode. A replacement stays private until done.
+    create_mode = 0o666 if status is None else 0o600
+    try:
+        with open(
+            temporary, 'x', newline='', encoding='utf-8',
+            opener=lambda path, flags: os.open(path, flags, create_mode),
+        ) as report:
+            yield report
+        if status is not None:
+            os.chmod(temporary, status.st_mode & 0o777)
+        os.replace(temporary, target)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
 
 
 def _print_view(rating_system, exchange):
@@ -499,7 +569,7 @@ Examples:
     try:
         rating_system = LevesonRatingSystem(
             storage_file=args.storage,
-            strict_load=args.command in ('add', 'rate'),
+            strict_load=True,
         )
         if args.command == 'rate':
             if args.exchange not in rating_system.get_all_exchanges():

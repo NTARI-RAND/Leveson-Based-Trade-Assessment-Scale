@@ -13,7 +13,10 @@
  * (at your option) any later version.
  */
 
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
+import * as path from 'path';
+import { TextDecoder } from 'util';
 import * as readline from 'readline';
 
 const VERSION = '2.0.0';
@@ -125,27 +128,57 @@ class LevesonRatingSystem {
   private storagePath: string | null;
   private exchanges: StorageData;
 
-  constructor(storagePath: string | null = null, categories: string[] | null = null) {
+  constructor(storagePath: string | null = null, categories: string[] | null = null, strictLoad = false) {
     this.categories = categories || this.DEFAULT_CATEGORIES.slice();
     this.storagePath = storagePath;
     this.exchanges = {};
 
     if (this.storagePath) {
-      this.loadFromFile();
+      this.loadFromFile(strictLoad);
     }
   }
 
-  private loadFromFile(): void {
+  private loadFromFile(strictLoad: boolean): void {
     if (!this.storagePath) return;
-    
+
     try {
-      if (fs.existsSync(this.storagePath)) {
-        const data = fs.readFileSync(this.storagePath, 'utf8');
-        this.exchanges = JSON.parse(data);
-      }
+      const bytes = fs.readFileSync(this.storagePath);
+      const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      this.exchanges = strictLoad ? this.validateStorage(data) : data;
     } catch (error) {
-      console.error(`Error loading from file: ${error}`);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      const message = `Could not load ratings from ${this.storagePath}: ${error}`;
+      if (strictLoad) throw new Error(message);
+      console.error(message);
     }
+  }
+
+  private validateStorage(data: unknown): StorageData {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('Ratings must be a JSON object.');
+    }
+    for (const [name, exchange] of Object.entries(data)) {
+      if (!exchange || typeof exchange !== 'object' || Array.isArray(exchange)) {
+        throw new Error(`Exchange '${name}' must be an object.`);
+      }
+      let total = 0;
+      for (const [category, ratings] of Object.entries(exchange)) {
+        if (category === '_metadata') {
+          if (!ratings || typeof ratings !== 'object' || Array.isArray(ratings)) {
+            throw new Error(`Exchange '${name}' has invalid metadata.`);
+          }
+        } else if (ratings !== null) {
+          if (!Array.isArray(ratings) || !ratings.every(Number.isInteger)) {
+            throw new Error(`Exchange '${name}' category '${category}' must contain integer ratings.`);
+          }
+          total += ratings.length;
+        }
+      }
+      exchange._metadata ??= { created: 'unknown', total_ratings: total };
+      exchange._metadata.total_ratings ??= total;
+      for (const category of this.categories) exchange[category] ??= [];
+    }
+    return data as StorageData;
   }
 
   private saveToFile(): void {
@@ -358,13 +391,43 @@ class LevesonRatingSystem {
       for (const category of this.categories) {
         const ratings = exchangeData[category] as number[];
         for (let i = 0; i < ratings.length; i++) {
-          lines.push(`${exchangeName},${category},${ratings[i]},${i + 1}`);
+          lines.push([exchangeName, category, ratings[i], i + 1].map(csvField).join(','));
         }
       }
     }
 
-    fs.writeFileSync(outputPath, lines.join('\n'));
+    writeReport(outputPath, lines.join('\n') + '\n');
   }
+}
+
+// Replace outputPath only once the report is complete. Symbolic links are
+// followed and an existing report keeps its mode. A target that cannot be
+// replaced, such as /dev/stdout, is written directly.
+function writeReport(outputPath: string, contents: string): void {
+  const existing = fs.statSync(outputPath, { throwIfNoEntry: false });
+  const target = existing ? fs.realpathSync(outputPath) : outputPath;
+  const dangling = !existing && fs.lstatSync(outputPath, { throwIfNoEntry: false })?.isSymbolicLink();
+  if (dangling || (existing && !existing.isFile()) || target.startsWith('/dev/')) {
+    fs.writeFileSync(outputPath, contents, 'utf8');
+    return;
+  }
+
+  // Renaming would otherwise replace a report this user cannot write.
+  if (existing) fs.accessSync(target, fs.constants.W_OK);
+  const temporary = path.join(path.dirname(target), '.lbtas-csv-' + randomUUID());
+  try {
+    // A new report gets the default mode. A replacement stays private until done.
+    fs.writeFileSync(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: existing ? 0o600 : 0o666 });
+    if (existing) fs.chmodSync(temporary, existing.mode & 0o777);
+    fs.renameSync(temporary, target);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+function csvField(value: string | number): string {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
 }
 
 // Removes the leading --storage options from args and returns the ratings file.
@@ -412,9 +475,8 @@ async function main() {
     return;
   }
 
-  const system = new LevesonRatingSystem(storage);
-
   try {
+    const system = new LevesonRatingSystem(storage, null, true);
     switch (command) {
       case 'rate': {
         const exchange = args[1];

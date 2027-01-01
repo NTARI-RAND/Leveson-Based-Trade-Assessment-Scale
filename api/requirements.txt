@@ -21,6 +21,7 @@ uvicorn[standard]>=0.20.0
 #   curl -H "X-API-Key: <your-key>" http://localhost:8000/ratings/<party>/<role>
 #
 # Opt-in history pagination and continuation: see api/HISTORY.md.
-# HTTP regression tests (test-only dependency; use httpx with older FastAPI/Starlette):
-#   pip install httpx2
+# HTTP regression tests use httpx2, Pydantic's maintained continuation of httpx.
+# Starlette 1.2+ selects it for TestClient. Older Starlette can use httpx.
+#   pip install 'httpx2>=2.0.0'
 #   python -m unittest api.test_history -v

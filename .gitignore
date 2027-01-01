@@ -40,11 +40,16 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 
+# Local TypeScript dependencies
+node_modules/
+
 # LBTAS storage files
 *.json
 lbtas_ratings.json
 ratings.json
 *.db
+*.db-wal
+*.db-shm
 lbtas_events.db
 
 # Virtual environments

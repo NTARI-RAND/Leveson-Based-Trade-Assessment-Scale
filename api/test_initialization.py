@@ -106,7 +106,7 @@ class InitializationTests(unittest.TestCase):
             event_store.get_connection(path).close()
 
             def write(index):
-                conn = event_store.get_connection(path)
+                conn = event_store.get_connection(path, initialize=False)
                 try:
                     event_store.get_events_for_party_role(conn, 'bob', 'seller')
                     event_store.insert_event(conn, f'e-{index}', 'alice', 'bob', 'seller', None, 2, None, '2026-01-01')
@@ -123,6 +123,22 @@ class InitializationTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_file_store_allows_writes_during_a_history_snapshot(self):
+        """The initialized file store lets a writer commit while a reader holds a snapshot."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'concurrent-history.sqlite')
+            event_store.initialize_database(path)
+            with closing(event_store.get_connection(path, initialize=False)) as reader, \
+                 closing(event_store.get_connection(path, initialize=False)) as writer:
+                writer.execute('PRAGMA busy_timeout=100')
+                reader.execute('BEGIN')
+                self.assertEqual(event_store.get_events_for_party_role(reader, 'bob', 'seller'), [])
+                event_store.insert_event(writer, 'while-reading', 'alice', 'bob', 'seller',
+                                         None, 2, None, '2026-01-01')
+                self.assertEqual(event_store.get_events_for_party_role(reader, 'bob', 'seller'), [])
+                reader.rollback()
+                self.assertEqual(len(event_store.get_events_for_party_role(reader, 'bob', 'seller')), 1)
+
 
 class RatingWindowTests(unittest.IsolatedAsyncioTestCase):
     async def register(self, exchange_id, **window):
@@ -130,6 +146,23 @@ class RatingWindowTests(unittest.IsolatedAsyncioTestCase):
             'exchange_id': exchange_id, 'party_a': 'alice', 'role_a': 'buyer',
             'party_b': 'bob', 'role_b': 'seller', **window,
         })
+
+
+    async def test_rating_window_rejects_coerced_values(self):
+        """Only a JSON integer can set a custom rating window."""
+        async with main.app.router.lifespan_context(main.app):
+            for index, seconds in enumerate((True, "60", 60.0)):
+                with self.subTest(seconds=seconds, type=type(seconds)):
+                    status, _ = await self.register(f'coerced-window-{index}',
+                                                    rating_window_seconds=seconds)
+                    self.assertEqual(status, 422)
+            status, data = await self.register('strict-integer-window', rating_window_seconds=60)
+            self.assertEqual(status, 201)
+            self.assertEqual(data['rating_window_seconds'], 60)
+            with closing(event_store.get_connection(initialize=False)) as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT count(*) FROM exchanges WHERE exchange_id LIKE 'coerced-window-%'"
+                ).fetchone()[0], 0)
 
     async def test_unrepresentable_deadlines_are_rejected_before_registration(self):
         cases = (
