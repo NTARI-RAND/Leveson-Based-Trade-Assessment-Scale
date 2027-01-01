@@ -1,0 +1,43 @@
+name: Regression tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5   # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: |
+          npm install --no-package-lock --no-audit --no-fund
+          python -m pip install -r api/requirements.txt 'httpx2>=2.0.0'   # TestClient needs httpx2
+      - name: Test Go
+        run: go test ./...
+      - name: Test the four reference CLIs
+        run: python -m unittest discover -s tests -v
+      - name: Test the Python event store and validation
+        working-directory: api
+        run: |
+          python test_event_store.py
+          python test_rating_validation.py
+      - name: Test API startup and history
+        run: |
+          python -m unittest api.test_initialization
+          python -m unittest api.test_history

@@ -81,6 +81,11 @@ installs the local TypeScript compiler and types. Cargo may need network access
 to fetch Rust dependencies on the first build. The builds use temporary
 directories, including any Cargo lockfile generated for the test.
 
+Hosted regression checks run `go test ./...`, the CLI suites in `tests/`,
+and the Python API suites on pull requests and pushes to `main`. Install the
+test dependencies from `api/requirements.txt` and use the commands documented
+there to rerun the API suites locally.
+
 Missing tools or a missing TypeScript install skip only their language. A build
 error with the required tools installed fails that language. Review the output
 for skips when verifying all four CLIs. The check that the guide never opens a

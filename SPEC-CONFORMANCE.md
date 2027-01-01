@@ -68,6 +68,6 @@ Bindings: `python -m unittest api.test_history -v` (off-page accountability,
 all six dismissal counts, party/role isolation, annotations, both cursors,
 large history and concurrent writes); `python -m unittest api.test_initialization -v`
 (startup and request-time schema boundary). Run these in separate processes.
-These API checks run by hand until CI runs the `api/` tests; no hosted API-test
-coverage is claimed. See [API contract and resource limits](api/HISTORY.md).
+The regression workflow runs the API tests on pull requests and pushes to
+`main`. See [API contract and resource limits](api/HISTORY.md).
 This implementation note does not change the standalone-library matrix above.
