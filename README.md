@@ -144,6 +144,17 @@ python3 lbtas.py export --format json --output ratings.json
 python3 lbtas.py export --format csv --exchange "MyService" --output my-service.csv
 ```
 
+Use `report --format json` to send one summary document to a script or file.
+
+```bash
+python3 lbtas.py report --format json > report.json
+```
+
+The report includes the six rating counts overall and by category and
+exchange, rating totals, and the list of exchanges with harm ratings. The
+default report format is text. If an existing ratings file cannot be loaded,
+the command exits with an error on stderr.
+
 For the Go, Rust and TypeScript CLIs, put `--storage <path>` before the command
 to use a different ratings file. Without the option, the CLI uses
 `lbtas_ratings.json` in the current directory.
