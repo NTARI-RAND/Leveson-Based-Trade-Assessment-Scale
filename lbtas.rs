@@ -434,12 +434,53 @@ impl LevesonRatingSystem {
         Ok(())
     }
 
+    /// Export ratings to CSV, replacing the target only once it is complete.
+    ///
+    /// Symbolic links are followed and an existing report keeps its mode. A
+    /// target that cannot be replaced, such as /dev/stdout, is written directly.
     fn export_to_csv(&self, output_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         let output = Path::new(output_path);
-        let parent = output.parent().filter(|dir| !dir.as_os_str().is_empty())
+        let existing = match fs::metadata(output) {
+            Ok(metadata) => Some(metadata),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        };
+        let target = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+        let dangling = existing.is_none() && output.is_symlink();
+        if dangling || existing.as_ref().is_some_and(|m| !m.is_file()) || target.starts_with("/dev") {
+            return self.write_csv(&mut fs::File::create(output)?);
+        }
+
+        let parent = target.parent().filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        let mut wtr = csv::Writer::from_writer(temporary.as_file_mut());
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".lbtas-csv-");
+        let Some(metadata) = existing else {
+            // Created like any other new file, so the process umask applies.
+            let mut temporary = builder.make_in(parent, |path| {
+                fs::OpenOptions::new().write(true).create_new(true).open(path)
+            })?;
+            self.write_csv(temporary.as_file_mut())?;
+            temporary.persist(&target).map_err(|error| error.error)?;
+            return Ok(());
+        };
+        // Opening without truncating refuses a report this user cannot write.
+        fs::OpenOptions::new().write(true).open(&target)?;
+        let mut temporary = builder.tempfile_in(parent)?;
+        self.write_csv(temporary.as_file_mut())?;
+        let permissions = metadata.permissions();
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::Permissions::from_mode(permissions.mode() & 0o777)
+        };
+        fs::set_permissions(temporary.path(), permissions)?;
+        temporary.persist(&target).map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    fn write_csv(&self, file: &mut fs::File) -> Result<(), Box<dyn std::error::Error>> {
+        let mut wtr = csv::Writer::from_writer(file);
         wtr.write_record(["exchange", "category", "rating", "index"])?;
 
         for (exchange_name, exchange_data) in &self.exchanges {
@@ -458,7 +499,6 @@ impl LevesonRatingSystem {
         }
 
         wtr.into_inner().map_err(|error| error.into_error())?;
-        temporary.persist(output).map_err(|error| error.error)?;
         Ok(())
     }
 }

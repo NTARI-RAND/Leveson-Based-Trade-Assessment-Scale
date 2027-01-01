@@ -396,18 +396,32 @@ class LevesonRatingSystem {
       }
     }
 
-    const temporary = path.join(path.dirname(outputPath), '.lbtas-csv-' + randomUUID());
-    const file = fs.openSync(temporary, 'wx', 0o600);
-    try {
-      try {
-        fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
-      } finally {
-        fs.closeSync(file);
-      }
-      fs.renameSync(temporary, outputPath);
-    } finally {
-      fs.rmSync(temporary, { force: true });
-    }
+    writeReport(outputPath, lines.join('\n') + '\n');
+  }
+}
+
+// Replace outputPath only once the report is complete. Symbolic links are
+// followed and an existing report keeps its mode. A target that cannot be
+// replaced, such as /dev/stdout, is written directly.
+function writeReport(outputPath: string, contents: string): void {
+  const existing = fs.statSync(outputPath, { throwIfNoEntry: false });
+  const target = existing ? fs.realpathSync(outputPath) : outputPath;
+  const dangling = !existing && fs.lstatSync(outputPath, { throwIfNoEntry: false })?.isSymbolicLink();
+  if (dangling || (existing && !existing.isFile()) || target.startsWith('/dev/')) {
+    fs.writeFileSync(outputPath, contents, 'utf8');
+    return;
+  }
+
+  // Renaming would otherwise replace a report this user cannot write.
+  if (existing) fs.accessSync(target, fs.constants.W_OK);
+  const temporary = path.join(path.dirname(target), '.lbtas-csv-' + randomUUID());
+  try {
+    // A new report gets the default mode. A replacement stays private until done.
+    fs.writeFileSync(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: existing ? 0o600 : 0o666 });
+    if (existing) fs.chmodSync(temporary, existing.mode & 0o777);
+    fs.renameSync(temporary, target);
+  } finally {
+    fs.rmSync(temporary, { force: true });
   }
 }
 

@@ -15,12 +15,14 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 """
 
+import contextlib
 import json
 import os
-import tempfile
+import stat
 import sys
 import argparse
-from typing import Dict, List, Optional
+import uuid
+from typing import Dict, Iterator, List, Optional, TextIO
 from datetime import datetime
 
 __version__ = "2.0.0"
@@ -373,26 +375,56 @@ class LevesonRatingSystem:
                 raise ValueError(f"Exchange '{exchange}' does not exist.")
             exchanges = {exchange: exchanges[exchange]}
 
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode='w', encoding='utf-8', newline='', delete=False,
-                dir=os.path.dirname(filename) or '.', prefix='.lbtas-csv-',
-            ) as csvfile:
-                temporary = csvfile.name
-                writer = csv.writer(csvfile)
-                writer.writerow(('exchange', 'category', 'rating', 'index'))
-                for exchange_name, exchange_data in exchanges.items():
-                    for category in self.categories:
-                        writer.writerows(
-                            (exchange_name, category, rating, index)
-                            for index, rating in enumerate(exchange_data[category], start=1)
-                        )
-            os.replace(temporary, filename)
-            temporary = None
-        finally:
-            if temporary is not None:
-                os.unlink(temporary)
+        with _open_report(filename) as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(('exchange', 'category', 'rating', 'index'))
+            for exchange_name, exchange_data in exchanges.items():
+                for category in self.categories:
+                    writer.writerows(
+                        (exchange_name, category, rating, index)
+                        for index, rating in enumerate(exchange_data[category], start=1)
+                    )
+
+
+@contextlib.contextmanager
+def _open_report(filename: str) -> Iterator[TextIO]:
+    """Open a report that replaces its target only once it is complete.
+
+    Symbolic links are followed and an existing report keeps its mode. A
+    target that cannot be replaced, such as /dev/stdout, is written directly.
+    """
+    try:
+        status = os.stat(filename)
+    except FileNotFoundError:
+        status = None
+    target = os.path.realpath(filename)
+    if (
+        (status is None and os.path.islink(filename))
+        or (status is not None and not stat.S_ISREG(status.st_mode))
+        or target.startswith('/dev/')
+    ):
+        with open(filename, 'w', newline='', encoding='utf-8') as report:
+            yield report
+        return
+
+    if status is not None:
+        # Opening without truncating refuses a report this user cannot write.
+        os.close(os.open(target, os.O_WRONLY))
+    temporary = os.path.join(os.path.dirname(target), f'.lbtas-csv-{uuid.uuid4().hex}')
+    # A new report gets the default mode. A replacement stays private until done.
+    create_mode = 0o666 if status is None else 0o600
+    try:
+        with open(
+            temporary, 'x', newline='', encoding='utf-8',
+            opener=lambda path, flags: os.open(path, flags, create_mode),
+        ) as report:
+            yield report
+        if status is not None:
+            os.chmod(temporary, status.st_mode & 0o777)
+        os.replace(temporary, target)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
 
 
 def _print_view(rating_system, exchange):
